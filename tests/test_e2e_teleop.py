@@ -45,7 +45,16 @@ def test_gamepad_enable_jog_release_park():
             joy_stream(pub, 0.3)
         joy_stream(pub, 1.5)                            # enable finishes (ramp, resync, wrist lift)
         assert S.call("get_state")["mode"] == "ACTIVE"
-        assert S.call("go_to_named_pose", name="ready", speed=0.5)["ok"]
+        # from folded home every jog hits J2/J3 limits; LB+A plans a move to the ready pose
+        joy_stream(pub, 0.3, buttons=[LB, 0])                  # A = button 0
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 30:
+            j = S.call("get_state")["joints"]
+            if abs(j["joint2"] + 1.0) < 0.03 and abs(j["joint3"] + 1.2) < 0.03:
+                break
+            joy_stream(pub, 0.3)
+        assert abs(j["joint2"] + 1.0) < 0.03 and abs(j["joint3"] + 1.2) < 0.03, j
+        joy_stream(pub, 1.0)                                   # move finishes settling
         p0 = tcp()
         joy_stream(pub, 1.5, axes={1: 1.0}, buttons=[LB])      # LB + left stick up -> +X
         joy_stream(pub, 0.6)                                   # release: stop

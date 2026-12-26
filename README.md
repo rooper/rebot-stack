@@ -32,7 +32,7 @@ The driver runs natively because Docker on macOS can't reach USB fast enough (se
 
 ## Gamepad
 
-Hold **LB** to move; release and the arm holds.
+Hold **LB** to move; release and the arm holds. Start jogging from the ready pose (LB + A): at home the arm is folded against its joint limits. A blocked jog makes the controller rumble.
 
 | Input | Action |
 |---|---|
@@ -43,6 +43,7 @@ Hold **LB** to move; release and the arm holds.
 | RT / LT | close / open gripper |
 | X | base / tool frame |
 | B | stop and hold |
+| LB + A | ready pose (planned, collision-checked) |
 | LB + Y | home |
 | hold Start 1 s | enable |
 | hold Back 1 s | park (home, then torque off) |

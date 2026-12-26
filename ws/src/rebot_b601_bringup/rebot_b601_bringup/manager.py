@@ -17,6 +17,9 @@ import urllib.parse
 import rclpy
 from controller_manager_msgs.srv import ListControllers, ListHardwareComponents, SetHardwareComponentState, SwitchController
 from lifecycle_msgs.msg import State
+from moveit_msgs.action import MoveGroup
+from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
+from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -29,6 +32,7 @@ from builtin_interfaces.msg import Duration
 CONTROLLERS = ["arm_controller", "gripper_controller"]
 ARM_JOINTS = [f"joint{i}" for i in range(1, 7)]
 HOME = [0.0, 0.0, 0.0, -0.05, 0.0, 0.0]   # J4 just clear of the forearm
+READY = [0.0, -1.0, -1.2, 0.6, 0.0, 0.0]   # SRDF "ready": arm out over the table, clear of all limits
 
 
 class Manager(Node):
@@ -59,7 +63,9 @@ class Manager(Node):
         self.mock_enabled = False
         self.last_resync = 0.0
         self.lock = threading.Lock()
+        self.move_group = ActionClient(self, MoveGroup, "/move_action", callback_group=self.cb)
         for name, fn in [("enable", self.enable), ("park", self.park), ("home", self.home), ("hold", self.hold),
+                         ("ready", self.ready),
                          ("clear", self.clear), ("disable", self.disable), ("disable_force", self.disable_force)]:
             self.create_service(Trigger, f"/rebot/{name}", self._wrap(fn), callback_group=self.cb)
         self.create_timer(0.1, self.tick, callback_group=self.cb)
@@ -247,6 +253,41 @@ class Manager(Node):
             self.mock_home()
             return True, "homing (mock)"
         return self._driver_cmd("/home", {"ACTIVE"})
+
+    def ready(self):
+        """Planned, collision-checked move to the ready pose (a good start for jogging)."""
+        if self.state.get("mode") != "ACTIVE":
+            return False, f"arm is {self.state.get('mode')}: enable it first"
+        if not self.move_group.wait_for_server(timeout_sec=3.0):
+            return False, "MoveIt move_group not available"
+        g = MoveGroup.Goal()
+        r = g.request
+        r.group_name = "arm"
+        r.pipeline_id, r.planner_id = "ompl", "RRTConnectkConfigDefault"
+        r.num_planning_attempts, r.allowed_planning_time = 3, 5.0
+        r.max_velocity_scaling_factor = r.max_acceleration_scaling_factor = 0.3
+        r.start_state.is_diff = True
+        r.goal_constraints = [Constraints(joint_constraints=[
+            JointConstraint(joint_name=n, position=v, tolerance_above=0.01, tolerance_below=0.01, weight=1.0)
+            for n, v in zip(ARM_JOINTS, READY)])]
+        g.planning_options.plan_only = False
+        g.planning_options.replan = True
+        g.planning_options.replan_attempts = 3
+        send = self.move_group.send_goal_async(g)
+        t0 = time.monotonic()
+        while not send.done() and time.monotonic() - t0 < 5:
+            time.sleep(0.02)
+        if not send.done() or not send.result().accepted:
+            return False, "ready move rejected by MoveIt"
+        res = send.result().get_result_async()
+        while not res.done() and time.monotonic() - t0 < 60:
+            time.sleep(0.02)
+        if not res.done():
+            return False, "ready move timed out"
+        code = res.result().result.error_code.val
+        if code != MoveItErrorCodes.SUCCESS:
+            return False, f"ready move failed (MoveIt error {code})"
+        return True, "at ready pose"
 
     def hold(self):
         if self.hardware == "mock":

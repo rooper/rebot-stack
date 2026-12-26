@@ -86,6 +86,11 @@ def main():
             time.sleep(1.0)
     pub = roslibpy.Topic(ros, "/joy", "sensor_msgs/msg/Joy", queue_size=1)
     pub.advertise()
+    # feedback: rumble when the teleop reports that a jog is blocked (joint limit, singularity, collision)
+    buzz = {"pending": False}
+    status = roslibpy.Topic(ros, "/rebot/teleop_status", "std_msgs/msg/String")
+    status.subscribe(lambda m: (print("teleop:", m["data"], flush=True),
+                                buzz.update(pending=buzz["pending"] or "halting" in m["data"])))
     print(f"connected to rosbridge {a.url}", flush=True)
 
     c, name = None, None
@@ -117,6 +122,12 @@ def main():
                 print(f"rosbridge not reachable ({e}); retrying", flush=True)
                 time.sleep(1.0)
                 continue
+        if buzz["pending"]:
+            buzz["pending"] = False
+            try:
+                c.rumble(0.6, 0.9, 400)
+            except Exception as e:  # some pads have no motors
+                print(f"rumble unavailable: {e}", flush=True)
         axes, buttons = read(c)
         pub.publish(roslibpy.Message({"header": {"frame_id": "gamepad"}, "axes": axes, "buttons": buttons}))
         time.sleep(max(0.0, period - (time.monotonic() - t0)))

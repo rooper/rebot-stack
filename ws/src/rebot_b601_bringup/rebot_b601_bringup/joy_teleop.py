@@ -10,6 +10,7 @@ Controls (hold LB = dead-man; releasing it stops motion, the arm holds):
   LB + D-pad           wrist roll / pitch                X                    toggle base / tool frame
   RT / LT              close / open gripper              B                    stop and hold
   LB + Y               home                              hold Start 1 s       enable (arm)
+  LB + A               ready pose (start here: home is folded at joint limits)
   hold Back 1 s        park (home, then torque off)
 """
 
@@ -19,6 +20,7 @@ import time
 import rclpy
 from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import TwistStamped
+from moveit_msgs.msg import ServoStatus
 from moveit_msgs.srv import ServoCommandType
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -55,7 +57,11 @@ class JoyTeleop(Node):
         self.srv_type = self.create_client(ServoCommandType, "/servo_node/switch_command_type", callback_group=self.cb)
         self.srv_pause = self.create_client(SetBool, "/servo_node/pause_servo", callback_group=self.cb)
         self.rebot = {n: self.create_client(Trigger, f"/rebot/{n}", callback_group=self.cb)
-                      for n in ("enable", "park", "home", "hold")}
+                      for n in ("enable", "park", "home", "hold", "ready")}
+        self.busy = None          # name of a planned move in progress; jogging waits for it
+        self.last_hint = 0.0
+        self.create_subscription(ServoStatus, "/servo_node/status", self.on_servo_status, 10,
+                                 callback_group=self.cb)
         self.prev = []
         self.held_since = {}
         self.frame_tool = False
@@ -101,7 +107,22 @@ class JoyTeleop(Node):
         self.get_logger().info(text)
         self.status_pub.publish(String(data=text))
 
+    def on_servo_status(self, m):
+        # tell the operator why the arm isn't moving, at most every 3 s
+        if not self.moving or time.monotonic() - self.last_hint < 3.0:
+            return
+        hint = None
+        if m.code == ServoStatus.JOINT_BOUND:
+            hint = f"{m.message}: press LB+A to go to the ready pose, then jog"
+        elif m.code in (ServoStatus.HALT_FOR_SINGULARITY, ServoStatus.HALT_FOR_COLLISION):
+            hint = f"{m.message}: jog the other way, or press LB+A for the ready pose"
+        if hint:
+            self.last_hint = time.monotonic()
+            self.say(hint)
+
     def call(self, name):
+        if name in ("home", "ready"):
+            self.busy = name
         def run():
             c = self.rebot[name]
             if not c.wait_for_service(1.0):
@@ -114,6 +135,8 @@ class JoyTeleop(Node):
             r = fut.result() if fut.done() else None
             self.say(f"{name}: {r.message}" if r else f"{name}: no response")
             self.servo_ready = False  # controllers may have restarted; re-arm Servo on next use
+            if self.busy == name:
+                self.busy = None
         threading.Thread(target=run, daemon=True).start()
 
     def stop_twist(self):
@@ -157,6 +180,9 @@ class JoyTeleop(Node):
         if b[LB] and pressed(Y):
             self.stop_twist()
             self.call("home")
+        if b[LB] and pressed(A):
+            self.stop_twist()
+            self.call("ready")
 
         # gripper: rate control from triggers, always available
         rate = (ax[4] - ax[5]) * self.grip_speed   # LT opens (+), RT closes (-)
@@ -171,6 +197,9 @@ class JoyTeleop(Node):
         elif abs(rate) <= 0.002:
             self.grip = None
 
+        if b[LB] and self.busy:
+            self.prev = b                # a planned move is running: don't fight it with jog commands
+            return
         if b[LB]:
             if not self.ensure_servo():
                 self.prev = b

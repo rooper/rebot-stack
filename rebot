@@ -66,7 +66,7 @@ case "${1:-}" in
 ready ($HW)
   RViz:     http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote
   MCP:      http://127.0.0.1:8081/mcp     (claude mcp add --transport http rebot http://127.0.0.1:8081/mcp)
-  gamepad:  hold Start 1 s to enable, hold LB to move, hold Back 1 s to park
+  gamepad:  hold Start 1 s to enable, LB+A for ready pose, hold LB to move, hold Back 1 s to park
 EOF
     ;;
   down)
