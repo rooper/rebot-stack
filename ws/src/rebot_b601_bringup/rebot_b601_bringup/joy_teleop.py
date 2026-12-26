@@ -122,7 +122,11 @@ class JoyTeleop(Node):
 
     def call(self, name):
         if name in ("home", "ready"):
+            if self.busy:
+                self.say(f"still moving to {self.busy}: wait for it to finish")
+                return
             self.busy = name
+            self.say(f"{name}: moving")
         def run():
             c = self.rebot[name]
             if not c.wait_for_service(1.0):

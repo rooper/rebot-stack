@@ -25,7 +25,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
-from std_srvs.srv import Trigger
+from std_srvs.srv import SetBool, Trigger
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from builtin_interfaces.msg import Duration
 
@@ -64,6 +64,8 @@ class Manager(Node):
         self.last_resync = 0.0
         self.lock = threading.Lock()
         self.move_group = ActionClient(self, MoveGroup, "/move_action", callback_group=self.cb)
+        self.servo_pause = self.create_client(SetBool, "/servo_node/pause_servo", callback_group=self.cb)
+        self.ready_lock = threading.Lock()
         for name, fn in [("enable", self.enable), ("park", self.park), ("home", self.home), ("hold", self.hold),
                          ("ready", self.ready),
                          ("clear", self.clear), ("disable", self.disable), ("disable_force", self.disable_force)]:
@@ -256,10 +258,27 @@ class Manager(Node):
 
     def ready(self):
         """Planned, collision-checked move to the ready pose (a good start for jogging)."""
+        if not self.ready_lock.acquire(blocking=False):
+            return False, "already moving to the ready pose"
+        try:
+            return self._ready()
+        finally:
+            self.ready_lock.release()
+
+    def _ready(self):
         if self.state.get("mode") != "ACTIVE":
             return False, f"arm is {self.state.get('mode')}: enable it first"
         if not self.move_group.wait_for_server(timeout_sec=3.0):
             return False, "MoveIt move_group not available"
+        # Servo's output topic preempts the planned trajectory in the arm controller, so the move
+        # stalls until MoveIt times out. Pause it; the gamepad un-pauses it on the next jog.
+        if self.servo_pause.service_is_ready():
+            f = self.servo_pause.call_async(SetBool.Request(data=True))
+            t0 = time.monotonic()
+            while not f.done() and time.monotonic() - t0 < 2.0:
+                time.sleep(0.01)
+            if not (f.done() and f.result().success):
+                return False, "could not pause MoveIt Servo before the ready move"
         g = MoveGroup.Goal()
         r = g.request
         r.group_name = "arm"
