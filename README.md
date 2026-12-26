@@ -32,25 +32,44 @@ The driver runs natively because Docker on macOS can't reach USB fast enough (se
 
 ## Gamepad
 
-Hold **LB** to move; release and the arm holds. Start jogging from the ready pose (LB + A): at home the arm is folded against its joint limits. A blocked jog makes the controller rumble.
+Hold **LB** to move; release and the arm holds. Press LB + A first: at home the arm is folded against its joint limits. A blocked jog makes the controller rumble. **Y** switches between the two modes.
+
+**Top-down (default, pick and place)**: the gripper stays pointing straight down.
 
 | Input | Action |
 |---|---|
+| LB + A | hover pose: gripper down, 12 cm over the table |
+| LB + left stick | move over the table |
+| LB + right stick ↕ / ↔ | down-up / turn the gripper |
+| LB + RB + sticks | slow, for lining up |
+| A | open / close the gripper |
+
+Going down, the fingertips stop about 4 mm above the table; up and sideways always work. Reach pointing down: 10–44 cm from the base, up to about 10 cm high (16 cm mid-range).
+
+**Free (6-DOF)**
+
+| Input | Action |
+|---|---|
+| LB + A | ready pose |
 | LB + left stick | move horizontally |
 | LB + right stick ↕ / ↔ | up-down / yaw |
 | LB + RB + sticks | tilt (roll, pitch) |
 | LB + D-pad | wrist roll / pitch |
-| RT / LT | close / open gripper |
 | X | base / tool frame |
+
+**Both**
+
+| Input | Action |
+|---|---|
+| RT / LT | close / open gripper gradually |
 | B | stop and hold |
-| LB + A | ready pose (planned, collision-checked) |
 | LB + Y | home |
 | hold Start 1 s | enable |
-| hold Back 1 s | park (home, then torque off) |
+| hold Back 1 s | park (wrist, then arm, home; torque off) |
 
 ## Agent tools (MCP)
 
-`get_state`, `enable`, `park`, `stop`, `clear_fault`, `move_to_pose`, `move_relative`, `move_joints`, `go_to_named_pose`, `plan`, `gripper`, `add_box`, `remove_object`, `list_objects`.
+`get_state`, `enable`, `park`, `stop`, `clear_fault`, `move_to_pose`, `move_relative`, `move_joints`, `go_to_named_pose` (home, ready, hover), `pick`, `place`, `plan`, `gripper`, `add_box`, `remove_object`, `list_objects`.
 
 Every motion is collision-checked by MoveIt against the arm, a floor at the base plane, and any added boxes. Policy limits (in `rebot_mcp/safety.py`, overridable as ROS parameters): a TCP workspace box, a speed cap of 0.5, at most 0.4 m / 1.6 rad per relative move, and gripper width 0–0.08 m. Every call is logged to `logs/mcp_audit.jsonl`.
 
