@@ -19,19 +19,16 @@ The driver runs natively because Docker on macOS can't reach USB fast enough (se
 ## Run
 
 ```sh
-# 1. driver (real arm, 24 V on)            or: --sim for a simulated arm with gravity
-host/.venv/bin/python -m rebot_driver --config host/config/b601_dm.yaml
-# 2. ROS stack
-./stack up driver                          # or: ./stack up mock (no driver at all)
-# 3. gamepad (optional)
-host/.venv/bin/python host/gamepad_bridge.py
-# 4. agents
-claude mcp add --transport http rebot http://127.0.0.1:8081/mcp
+./rebot up real      # real arm (24 V on, USB-CAN plugged in); or: sim (simulated arm), mock (ROS only)
+./rebot status
+./rebot down         # parks the arm (home, then torque off), then stops everything
 ```
 
-RViz: http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote
+- RViz: http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote
+- Agents: `claude mcp add --transport http rebot http://127.0.0.1:8081/mcp`
+- Logs: `host/logs/` (driver events, `run/*.out`) and `logs/` (ROS, MCP audit)
 
-Stop: `./stack down`, then Ctrl-C the driver. Ctrl-C parks the arm (home, then torque off) before exiting.
+`up` starts the host driver, the ROS container and the gamepad bridge. It reports ready only once MCP sees live joint states. `down` won't stop a driver that is holding the arm in a fault. It tells you what to do instead.
 
 ## Gamepad
 

@@ -1,0 +1,6 @@
+rebot-stack
+Copyright 2026 the rebot-stack authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE), except:
+  ws/src/rebot_b601_description/  reBot Arm B601 URDF and meshes by Seeed Studio,
+                                  CERN-OHL-W-2.0 (see that directory's LICENSE)

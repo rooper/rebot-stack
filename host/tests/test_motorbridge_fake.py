@@ -34,7 +34,9 @@ def rig(tmp_path):
     cfg = config.load(CFG)
     link = str(tmp_path / "ttyDM")
     status = str(tmp_path / "fake.json")
-    args = [sys.executable, FAKE, "--link", link, "--urdf", cfg.urdf, "--status-file", status, "--stop", "7=-4.6:0.005"]
+    args = [sys.executable, FAKE, "--link", link, "--urdf", cfg.urdf, "--status-file", status,
+            "--stop", "7=-4.6:0.005",                        # gripper fully closed / open
+            "--stop", "4=-1.83:0.0101", "--init", "joint4=0.0101"]  # folded wrist rests on the forearm
     for j in cfg.joints:
         args += ["--motor", f"{j.motor_id}:{j.feedback_id}:{j.model}:{j.name if j.gravity else '-'}"]
     p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -77,3 +79,6 @@ def test_enable_hold_move_park_over_motorbridge(rig):
     assert wait(lambda: not any(m["enabled"] for m in fake(status)["motors"].values()), 1), fake(status)
     st = fake(status)
     print("loop", d.status()["loop"], "misses", d.miss, "fake stats", st["stats"])
+    for e in d.events:
+        if e["event"] == "loop_stall":
+            print("loop stall", e["late_ms"], "ms (expected only during enable's mode switch, torque off)")
