@@ -111,3 +111,45 @@ def test_operator_overrides_agent():
         assert S.call("move_relative", dz=0.02)["ok"]           # released long enough: agent may move
     finally:
         S.call("park")
+
+
+def at_ready(j):
+    return abs(j["joint2"] + 1.0) < 0.03 and abs(j["joint3"] + 1.2) < 0.03
+
+
+def wait_ready(pub, secs=30):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < secs:
+        j = S.call("get_state")["joints"]
+        if j and at_ready(j):
+            return j
+        joy_stream(pub, 0.3, buttons=[LB])
+    raise AssertionError(f"not at ready after {secs} s: {S.call('get_state')['joints']}")
+
+
+def test_ready_spam_while_jogging():
+    """Mashing LB+A mid-jog must reach ready once, leave MoveIt alive, and jogging must work after."""
+    pub = joy_pub()
+    time.sleep(1.0)
+    try:
+        if S.call("get_state")["mode"] != "ACTIVE":
+            assert S.call("enable")["ok"]
+        joy_stream(pub, 1.0, axes={1: 1.0, 3: 1.0}, buttons=[LB])   # jog away from wherever it is
+        for _ in range(10):                                         # mash A while holding LB
+            joy_stream(pub, 0.08, axes={1: 1.0}, buttons=[LB, 0])
+            joy_stream(pub, 0.08, axes={1: 1.0}, buttons=[LB])
+        wait_ready(pub)
+        joy_stream(pub, 1.0)
+        joy_stream(pub, 1.2, axes={0: -1.0}, buttons=[LB])          # move away from ready (+Y)
+        joy_stream(pub, 0.6)
+        assert not at_ready(S.call("get_state")["joints"])
+        joy_stream(pub, 0.2, buttons=[LB, 0])                       # one clean press: MoveIt still alive
+        wait_ready(pub, 20)
+        joy_stream(pub, 1.0)
+        p0 = tcp()
+        joy_stream(pub, 1.0, axes={3: 1.0}, buttons=[LB])           # jogging still works (+Z)
+        joy_stream(pub, 0.6)
+        assert tcp()[2] - p0[2] > 0.05, (p0, tcp())
+    finally:
+        time.sleep(3.5)                                             # agent tools wait out the pad holdoff
+        S.call("park")

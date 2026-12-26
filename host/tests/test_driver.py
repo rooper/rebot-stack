@@ -83,6 +83,23 @@ def test_enable_refused_when_motor_silent(rig):
     assert not d.enabled
 
 
+def test_enable_survives_lost_enable_frames(rig):
+    """2026-12-26: 5 of 7 motors missed the single enable frame and the driver faulted."""
+    d, sim = rig
+    for i in (0, 1, 2, 5, 6):
+        sim.drop_enable[i] = 3
+    active(d)
+    assert all(sim.enabled)
+
+
+def test_enable_faults_if_motor_never_acks(rig):
+    d, sim = rig
+    sim.drop_enable[idx(d, "joint3")] = 10**6
+    d.enable(CONFIRM)
+    assert wait(lambda: d.mode == Mode.FAULT, 2)
+    assert "joint3 motor did not acknowledge enable" in d.fault, d.fault
+
+
 def test_enable_ramps_stiffness_and_holds_against_gravity(rig):
     d, sim = rig
     d.enable(CONFIRM)
@@ -350,3 +367,13 @@ def test_http_and_udp_end_to_end(rig):
     finally:
         udp.close()
         http.shutdown()
+
+
+def test_park_lowers_wrist_onto_rest_before_torque_off(rig):
+    """Home holds J4 0.06 rad above the forearm; cutting torque there dropped it ~3 mm."""
+    d, sim = rig
+    active(d)
+    d.home(park=True)
+    assert wait(lambda: d.mode == Mode.IDLE, 20), d.message
+    j4 = idx(d, "joint4")
+    assert abs(d.meas[j4] - 0.005) < 0.006, d.meas[j4]

@@ -66,6 +66,8 @@ class Driver:
         self.have_feedback = False
         self.last_seq = [None] * self.n
         self.miss = [0] * self.n
+        self.seen_enabled = [False] * self.n   # motor has acked enable since the last enable()
+        self.enable_retry_t = [0.0] * self.n
         self.comm_ok = False
         self.comm_msg = "waiting for motors"
         # setpoints
@@ -74,6 +76,7 @@ class Driver:
         self.stream_error = ""
         self.direct_goal = None         # (pos list, speed scale) from move_joints()
         self.park_after_home = False
+        self.park_stage = 0
         self.home_speed = cfg.safety.home_speed_rad_s
         self.max_acc = [getattr(j, "max_acc", 0) or 4.0 * j.max_vel for j in cfg.joints]
         # stats
@@ -227,9 +230,20 @@ class Driver:
                 problems.append(f"{j.name} motor fault: {DAMIAO_STATUS.get(r.status, r.status)}")
             elif max(r.t_mos, r.t_rotor) > s.temperature_limit_c:
                 problems.append(f"{j.name} temperature {max(r.t_mos, r.t_rotor):.0f} C > {s.temperature_limit_c:.0f} C")
-            elif self.enabled and self.mode != Mode.IDLE and r.status == 0 and self.cycles > 0 \
-                    and self.clock() - self.enable_t0 > 0.1:
-                problems.append(f"{j.name} motor disabled itself (CAN timeout or fault)")
+            elif self.enabled and self.mode != Mode.IDLE and r.status == 1:
+                self.seen_enabled[i] = True
+            elif self.enabled and self.mode != Mode.IDLE and r.status == 0 and self.cycles > 0:
+                now = self.clock()
+                if self.seen_enabled[i]:
+                    problems.append(f"{j.name} motor disabled itself (CAN timeout or fault)")
+                elif now - self.enable_t0 < s.enable_ack_timeout_s:
+                    # an enable frame can be lost on the bus: resend until the motor acks it
+                    if now - self.enable_retry_t[i] > 0.02:
+                        self.enable_retry_t[i] = now
+                        self.backend.enable(i)
+                else:
+                    problems.append(f"{j.name} motor did not acknowledge enable within "
+                                    f"{s.enable_ack_timeout_s:.1f} s")
         tol = s.limit_tolerance_rad
         for i, j in enumerate(self.cfg.joints):
             m = self.meas[i]
@@ -288,17 +302,24 @@ class Driver:
                     self.direct_goal = None
                     self.message = "active: holding (move complete)"
         elif self.mode == Mode.HOMING:
-            goal = [self.cfg.home.get(j.name, self.meas[i]) if j.gravity else self.target[i]
+            pose = dict(self.cfg.home)
+            if self.park_stage == 1:
+                pose.update(self.cfg.park_rest)
+            goal = [pose.get(j.name, self.meas[i]) if j.gravity else self.target[i]
                     for i, j in enumerate(self.cfg.joints)]
-            vmax_scale = None
-            if self._reached(goal, tol=0.01):
+            vmax_scale = None if self.park_stage == 0 else 0.3
+            if self._reached(goal, tol=0.01 if self.park_stage == 0 else 0.004):
                 self.hold = list(goal)
-                if self.park_after_home:
+                if self.park_after_home and self.park_stage == 0 and self.cfg.park_rest:
+                    self.park_stage = 1          # lower onto the rest contact, then torque off
+                    self.message = "parking: lowering onto rest"
+                elif self.park_after_home:
                     self._disable("parked at home")
                     return
-                self.mode = Mode.ACTIVE
-                self.message = "active: holding at home"
-                self.event("homed")
+                else:
+                    self.mode = Mode.ACTIVE
+                    self.message = "active: holding at home"
+                    self.event("homed")
         elif self.mode == Mode.FAULT:
             goal = list(self.hold)
         self._track(goal, vff, vmax_scale)
@@ -411,6 +432,8 @@ class Driver:
             self.stream_error = ""
             self.direct_goal = None
             self.enable_t0 = self.clock()
+            self.seen_enabled = [False] * self.n
+            self.enable_retry_t = [self.enable_t0] * self.n
             for i in range(self.n):
                 self.backend.enable(i)
             self.enabled = True
@@ -465,6 +488,7 @@ class Driver:
             self.direct_goal = None
             self.mode = Mode.HOMING
             self.park_after_home = park
+            self.park_stage = 0
             self.message = "parking: moving home, then torque off" if park else "homing"
             self.event("park" if park else "home")
             return self.message

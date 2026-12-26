@@ -54,9 +54,10 @@ def launch_setup(context):
         Node(package="controller_manager", executable="spawner",
              arguments=["joint_state_broadcaster", "arm_controller", "gripper_controller",
                         "--controller-manager-timeout", "60"], output="screen"),
-        Node(package="moveit_ros_move_group", executable="move_group",
+        # respawn: move_group segfaulted (exit -11) on 2026-12-26 under rapid overlapping goals
+        Node(package="moveit_ros_move_group", executable="move_group", respawn=True, respawn_delay=2.0,
              parameters=[mc.to_dict(), {"publish_robot_description_semantic": True}], output="log"),
-        Node(package="moveit_servo", executable="servo_node", name="servo_node",
+        Node(package="moveit_servo", executable="servo_node", name="servo_node", respawn=True, respawn_delay=2.0,
              parameters=[
                  {"moveit_servo": ParameterBuilder("rebot_b601_moveit_config").yaml("config/servo.yaml").to_dict()},
                  mc.robot_description, mc.robot_description_semantic, mc.robot_description_kinematics,

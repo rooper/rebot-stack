@@ -129,6 +129,7 @@ class SimBackend:
             self.contacts.append((i, lo, hi, cond))
         self.block = {}      # test hook: i -> position the joint is jammed at
         self.mute = set()    # test hook: motors that stop replying (and stop receiving)
+        self.drop_enable = {}  # test hook: motor index -> number of enable frames to lose
         self.max_abs_vel = [0.0] * self.n
         self.running = True
         self.thread = threading.Thread(target=self._physics, daemon=True)
@@ -189,6 +190,9 @@ class SimBackend:
 
     def enable(self, i):
         with self.lock:
+            if self.drop_enable.get(i, 0) > 0:
+                self.drop_enable[i] -= 1
+                return
             self.enabled[i] = True
             self.cmd[i] = (self.pos[i], 0.0, 0.0, 0.0, 0.0)
             self.last_cmd[i] = time.monotonic()

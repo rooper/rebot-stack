@@ -37,6 +37,9 @@ joints:
 
 # Folded home. J4 sits just clear of the forearm (at J4 >= +0.01 the wrist touches it).
 home: {joint1: 0.0, joint2: 0.0, joint3: 0.0, joint4: -0.05, joint5: 0.0, joint6: 0.0}
+# Park lowers these joints from home to just above their resting contact before torque off,
+# so nothing drops (from home J4 fell ~3 mm onto the forearm).
+park_rest: {joint4: 0.005}
 
 sim:
   # self-contact the simulator models as extra end stops (the real wrist rests on the forearm when folded)

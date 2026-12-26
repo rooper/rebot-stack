@@ -38,6 +38,7 @@ class SafetyCfg:
     following_error_rad: float = 0.25
     temperature_limit_c: float = 70.0
     enable_ramp_s: float = 1.0
+    enable_ack_timeout_s: float = 0.5   # resend enable until every motor acks; fault after this
     limit_tolerance_rad: float = 0.03
     home_tolerance_rad: float = 0.10
     home_speed_rad_s: float = 0.30
@@ -59,6 +60,7 @@ class Config:
     payload_mass_kg: float = 0.0
     payload_com_m: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     sim_contacts: list = field(default_factory=list)
+    park_rest: dict = field(default_factory=dict)
 
     @property
     def names(self):
@@ -88,4 +90,4 @@ def load(path):
     return Config(raw.get("robot", "arm"), raw.get("transport", "dm_serial"), raw.get("port", ""),
                   float(raw.get("rate_hz", 250)), urdf, joints, safety, home,
                   float(payload.get("mass_kg", 0.0)), list(payload.get("com_m", [0, 0, 0])),
-                  list((raw.get("sim") or {}).get("contacts", [])))
+                  list((raw.get("sim") or {}).get("contacts", [])), dict(raw.get("park_rest") or {}))
