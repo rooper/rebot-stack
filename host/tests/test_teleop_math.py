@@ -22,10 +22,21 @@ def test_pointing_down_needs_no_correction():
     assert v == (0.1, -0.0, 0.0) and w[0] == 0 and w[1] == 0
 
 
+def test_sticks_centred_is_a_pure_stop():
+    z = (math.sin(0.3), 0.0, -math.cos(0.3))   # even when tilted: no correction loop at rest
+    assert tw(zaxis=z) == ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+
+
+def test_small_tilt_left_alone():
+    z = (math.sin(0.03), 0.0, -math.cos(0.03))
+    _, (wx, wy, _) = tw(zaxis=z, ly=1.0)
+    assert wx == 0 and wy == 0
+
+
 def test_tilted_tool_is_turned_back_down():
     a = 0.3                                     # tilted toward +x
     z = (math.sin(a), 0.0, -math.cos(a))
-    _, (wx, wy, _) = tw(zaxis=z)
+    _, (wx, wy, _) = tw(zaxis=z, ly=1.0)
     # d z/dt = w x z must point back toward -x
     dzx = wy * z[2] - 0.0 * z[1]
     assert dzx < 0 and abs(wx) < 1e-9
@@ -49,3 +60,23 @@ def test_quat_to_zaxis():
     # rotation pi about y: tool z points down
     z = tm.quat_to_zaxis((0.0, 1.0, 0.0, 0.0))
     assert all(abs(a - b) < 1e-9 for a, b in zip(z, DOWN))
+
+
+def env(tcp, **kw):
+    return tm.top_down_twist(DOWN, 0.1, kw.get("lx", 0.0), kw.get("ly", 0.0), 0.0, kw.get("ry", 0.0),
+                             0.1, 0.8, False, tcp=tcp)
+
+
+def test_envelope_stops_toward_base_and_far_edge_but_never_away():
+    assert env((0.15, 0.0, 0.06), ly=-1.0)[0][0] == 0.0          # at R_MIN: no closer to the base
+    assert env((0.15, 0.0, 0.06), ly=1.0)[0][0] > 0.09           # outward always works
+    assert env((0.40, 0.0, 0.06), ly=1.0)[0][0] == 0.0           # at R_MAX: no further
+    assert env((0.40, 0.0, 0.06), ly=-1.0)[0][0] < -0.09         # inward always works
+    v = env((0.15, 0.0, 0.06), lx=-1.0)[0]                       # sideways at R_MIN: tangential is free
+    assert abs(v[1]) > 0.09
+
+
+def test_envelope_height():
+    assert env((0.25, 0.0, 0.14), ry=1.0)[0][2] == 0.0            # top of reach mid-range
+    assert env((0.38, 0.0, 0.10), ry=1.0)[0][2] == 0.0            # lower ceiling near the edges
+    assert env((0.25, 0.0, 0.14), ry=-1.0)[0][2] < -0.09          # down always works

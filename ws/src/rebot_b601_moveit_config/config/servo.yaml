@@ -27,7 +27,9 @@ hard_stop_singularity_threshold: 250.0
 # With 2.0 that was 440, and the arm stretched straight reads ~1760, so jogging back out
 # was refused and the only escape was LB+A. 100 lets you jog out from any real pose.
 leaving_singularity_threshold_multiplier: 100.0
-joint_limit_margins: [0.1]
+# one margin per joint of the group: with a single entry Servo read past the end of the list for
+# joints 2-6 and halted on garbage margins ("joint2 position limit reached" with J2 mid-range)
+joint_limit_margins: [0.1, 0.1, 0.1, 0.1, 0.1, 0.1]
 halt_all_joints_in_joint_mode: true
 halt_all_joints_in_cartesian_mode: true
 joint_topic: /joint_states

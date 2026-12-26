@@ -187,7 +187,7 @@ def test_top_down_pick_flow():
         joy_stream(pub, 0.5)
         z = tcp()[2]
         print("lowest tool point z", z)
-        assert 0.006 < z < 0.016, z                            # fingertips ~4 mm over the table
+        assert 0.015 < z < 0.026, z                            # fingertips (15 mm below) ~4 mm over the table
         assert S.call("get_state")["mode"] == "ACTIVE"
         joy_stream(pub, 1.0, axes={3: 1.0}, buttons=[LB])      # up always works from there
         joy_stream(pub, 0.5)

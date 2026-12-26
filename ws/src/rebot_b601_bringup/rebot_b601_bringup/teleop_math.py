@@ -3,7 +3,10 @@
 import math
 
 GRIP_OPEN = 0.035     # finger travel (m) for "open": ~70 mm between the jaws
-TIP_BELOW_TCP = 0.006  # pointing down, the fingertips reach this far below the tool point
+TIP_BELOW_TCP = 0.015  # pointing down, the fingertips reach this far below the tool point (finger meshes)
+TILT_DEADBAND = 0.05   # rad (~3 deg): smaller tilt is left alone, so the loop never chases gravity sag
+TILT_GAIN = 1.0        # 1/s
+TILT_MAX = 0.3         # rad/s
 TABLE_STOP = 0.004     # fingertips stop this far above the table (z = 0)
 TABLE_GAIN = 2.0       # 1/s: allowed downward speed = gain x distance left (0.06 m/s at 3 cm)
 TABLE_MIN_SPEED = 0.004  # m/s: so the last millimetres still close in
@@ -15,23 +18,55 @@ def quat_to_zaxis(q):
     return (2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y))
 
 
-def top_down_twist(zaxis, tip_z, lx, ly, rx, ry, lin, ang, slow):
+# Top-down envelope for the tool point (base_link, m). Inside it every joint is > 0.1 rad from its
+# limits with the gripper pointing down, and the gripper cannot reach the base or the arm, so jogs
+# never end in Servo's one-way halts (joint bound, self-collision) that no stick input can undo.
+R_MIN, R_MAX = 0.15, 0.40      # horizontal distance from the base axis
+Z_MAX_MID, Z_MAX_EDGE = 0.14, 0.10   # highest tool point for 0.16 <= r <= 0.34, and elsewhere
+
+
+def z_max(r):
+    return Z_MAX_MID if 0.16 <= r <= 0.34 else Z_MAX_EDGE
+
+
+def limit_toward(v, margin):
+    """Velocity component toward a boundary `margin` metres away: slows in proportion, 0 at it.
+    Same law as the table stop, so Servo's smoothing and latency cannot carry past it."""
+    if v <= 0:
+        return v
+    return 0.0 if margin <= 0 else min(v, max(TABLE_MIN_SPEED, TABLE_GAIN * margin))
+
+
+def top_down_twist(zaxis, tip_z, lx, ly, rx, ry, lin, ang, slow, tcp=None):
     """Linear + angular velocity (base frame) for top-down mode. Pure function (unit-tested).
-    Keeps the tool axis pointing down, yaws with rx, and stops the fingertips above the table."""
+    Keeps the tool axis pointing down, yaws with rx, stops the fingertips above the table and keeps
+    the tool point inside the top-down envelope. Moving away from any boundary is always allowed."""
     k = 0.3 if slow else 1.0
     vx, vy, vz = ly * lin * k, -lx * lin * k, ry * lin * k
-    if vz < 0:                                # table guard: only blocks moving down
-        # allowed speed shrinks with the distance left (time constant 1/TABLE_GAIN), so Servo's
-        # smoothing and latency cannot carry the fingertips past the stop
-        margin = tip_z - TABLE_STOP
-        vz = 0.0 if margin <= 0 else max(vz, -max(TABLE_MIN_SPEED, TABLE_GAIN * margin))
-    # rotate the tool axis toward straight down: w = gain * (z_tool x down)
+    # table: only blocks moving down; allowed speed shrinks with the distance left
+    vz = -limit_toward(-vz, tip_z - TABLE_STOP)
+    if tcp is not None:
+        x, y, z = tcp
+        r = math.hypot(x, y)
+        if r > 1e-6:
+            ux, uy = x / r, y / r
+            vr = vx * ux + vy * uy                       # radial part; the tangential part is free
+            vt = (vx - vr * ux, vy - vr * uy)
+            vr = limit_toward(vr, R_MAX - r) if vr > 0 else -limit_toward(-vr, r - R_MIN)
+            vx, vy = vt[0] + vr * ux, vt[1] + vr * uy
+        vz = limit_toward(vz, z_max(r) - z)
+    wz = -rx * ang * k
+    if vx == 0 and vy == 0 and vz == 0 and wz == 0:
+        return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)   # sticks centred: a pure stop, nothing closes a loop
+    # while jogging, rotate the tool axis back toward straight down if it has drifted past the
+    # deadband: w = gain * (z_tool x down). The measured pose includes gravity sag and lags Servo's
+    # command, so this must stay slow and deadbanded or it oscillates on the real arm.
     zx, zy, zz = zaxis
     cx, cy = -zy, zx                          # (zx, zy, zz) x (0, 0, -1)
-    if zz > 0:                                # pointing up or sideways past 90 deg: turn at full rate
-        n = math.hypot(cx, cy) or 1.0
-        cx, cy = cx / n, cy / n
-    gain = 2.0
-    wx, wy = max(-0.6, min(0.6, gain * cx)), max(-0.6, min(0.6, gain * cy))
-    wz = -rx * ang * k
-    return (vx, vy, vz), (wx, wy, wz)
+    s = math.hypot(cx, cy)                    # sin(tilt)
+    tilt = math.atan2(s, -zz)
+    if tilt <= TILT_DEADBAND:
+        return (vx, vy, vz), (0.0, 0.0, wz)
+    ux, uy = (cx / s, cy / s) if s > 1e-9 else (1.0, 0.0)
+    rate = min(TILT_MAX, TILT_GAIN * (tilt - TILT_DEADBAND))
+    return (vx, vy, vz), (rate * ux, rate * uy, wz)

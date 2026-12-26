@@ -54,6 +54,15 @@
   <disable_collisions link1="end_link" link2="finger_left_link" reason="Adjacent"/>
   <disable_collisions link1="end_link" link2="finger_right_link" reason="Adjacent"/>
   <disable_collisions link1="finger_left_link" link2="finger_right_link" reason="Fingers touch when closed"/>
+  <disable_collisions link1="finger_left_link" link2="soft_tip_left" reason="Adjacent"/>
+  <disable_collisions link1="finger_right_link" link2="soft_tip_right" reason="Adjacent"/>
+  <disable_collisions link1="soft_tip_left" link2="soft_tip_right" reason="Fingers touch when closed"/>
+  <disable_collisions link1="soft_tip_left" link2="finger_right_link" reason="Fingers touch when closed"/>
+  <disable_collisions link1="soft_tip_right" link2="finger_left_link" reason="Fingers touch when closed"/>
+  <disable_collisions link1="end_link" link2="soft_tip_left" reason="Never (beyond the finger tips)"/>
+  <disable_collisions link1="end_link" link2="soft_tip_right" reason="Never (beyond the finger tips)"/>
+  <disable_collisions link1="link6" link2="soft_tip_left" reason="Never (beyond the finger tips)"/>
+  <disable_collisions link1="link6" link2="soft_tip_right" reason="Never (beyond the finger tips)"/>
   <disable_collisions link1="base_link" link2="link2" reason="Never"/>
   <!-- Structural near-pairs: their gap depends on one joint only and never closes over its full range
        (swept with the collision meshes). Checking them would make Servo brake at every pose. -->

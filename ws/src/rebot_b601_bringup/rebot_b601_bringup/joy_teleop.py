@@ -256,7 +256,15 @@ class JoyTeleop(Node):
                 r, t = tr.transform.rotation, tr.transform.translation
                 za = quat_to_zaxis((r.x, r.y, r.z, r.w))
                 (vx, vy, vz), (wx, wy, wz) = top_down_twist(za, t.z - self.table_z - TIP_BELOW_TCP * max(0.0, -za[2]),
-                                                            lx, ly, rx, ry, self.lin, self.ang, b[RB])
+                                                            lx, ly, rx, ry, self.lin, self.ang, b[RB],
+                                                            tcp=(t.x, t.y, t.z - self.table_z))
+                if not any((vx, vy, vz, wx, wy, wz)):
+                    # nothing to do: send nothing. Streaming zero twists makes Servo rebuild its target
+                    # from the measured (gravity-sagged) pose every cycle and the arm creeps; without
+                    # commands the arm controller holds its last commanded pose.
+                    self.stop_twist()
+                    self.prev = b
+                    return
                 m.header.frame_id = self.base
                 m.twist.linear.x, m.twist.linear.y, m.twist.linear.z = vx, vy, vz
                 m.twist.angular.x, m.twist.angular.y, m.twist.angular.z = wx, wy, wz
@@ -275,6 +283,11 @@ class JoyTeleop(Node):
                 m.twist.angular.z = -rx * self.ang
             m.twist.angular.x += (b[RIGHT] - b[LEFT]) * self.ang * 0.6
             m.twist.angular.y += (b[UP] - b[DOWN]) * self.ang * 0.6
+            tw = m.twist
+            if not any((tw.linear.x, tw.linear.y, tw.linear.z, tw.angular.x, tw.angular.y, tw.angular.z)):
+                self.stop_twist()            # sticks centred: hold the commanded pose (see top-down)
+                self.prev = b
+                return
             self.twist_pub.publish(m)
             self.moving = True
         else:

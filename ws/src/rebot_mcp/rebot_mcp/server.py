@@ -343,7 +343,7 @@ def main(argv=None):
                 # the base stands on it; fingertips touch it when picking flat things (the real
                 # table stops them). Without this, touching it left Servo and MoveIt both refusing
                 # every move ("start state in collision").
-                arm.allow_contact("floor", ["base_link", "link1", "finger_left_link", "finger_right_link"])
+                arm.allow_contact("floor", ["base_link", "link1", "finger_left_link", "finger_right_link", "soft_tip_left", "soft_tip_right"])
                 arm.get_logger().info("added floor to the planning scene")
                 return
             except ArmError:
