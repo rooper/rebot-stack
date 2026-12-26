@@ -115,7 +115,7 @@ class JoyTeleop(Node):
         if m.code == ServoStatus.JOINT_BOUND:
             hint = f"{m.message}: press LB+A to go to the ready pose, then jog"
         elif m.code in (ServoStatus.HALT_FOR_SINGULARITY, ServoStatus.HALT_FOR_COLLISION):
-            hint = f"{m.message}: jog the other way, or press LB+A for the ready pose"
+            hint = f"{m.message}: jog back the way you came, or press LB+A for the ready pose"
         if hint:
             self.last_hint = time.monotonic()
             self.say(hint)
