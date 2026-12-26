@@ -42,6 +42,7 @@ class SafetyCfg:
     integral_max_nm_4340: float = 5.0   # bound on the integral torque per joint
     integral_max_nm_4310: float = 1.5
     integral_deadband_rad: float = 0.003  # stop integrating this close: below it friction holds the joint
+    stream_extrapolate_s: float = 0.08   # carry a late setpoint forward at its velocity this long (max 2.4 cm at 0.3 m/s)
     enable_ack_timeout_s: float = 0.5   # resend enable until every motor acks; fault after this
     limit_tolerance_rad: float = 0.03
     home_tolerance_rad: float = 0.10

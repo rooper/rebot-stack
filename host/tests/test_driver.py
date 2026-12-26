@@ -439,3 +439,36 @@ def test_lost_communication_latch_cleared_while_idle(rig):
     assert wait(lambda: not sim.latched, 1.0)
     assert d.comm_ok, d.comm_msg
     active(d)
+
+
+def test_stream_stalls_do_not_stutter_the_motion(rig):
+    """A loaded host delivers the 250 Hz controller stream in bursts (gaps up to ~160 ms measured).
+    A constant-velocity move must stay smooth through 40 ms gaps instead of braking and catching up."""
+    d, _ = rig
+    active(d)
+    j = idx(d, "joint1")
+    p0, v = list(d.target), 0.3
+    samples, stop = [], [False]
+
+    def sampler():
+        while not stop[0]:
+            samples.append(d.tvel[j])
+            time.sleep(0.002)
+    import threading
+    th = threading.Thread(target=sampler)
+    t0 = time.monotonic()
+    k = 0
+    while time.monotonic() - t0 < 2.0:
+        t = time.monotonic() - t0
+        if t > 0.5 and not th.is_alive():
+            th.start()
+        p = list(p0)
+        p[j] += v * t
+        vel = [0.0] * d.n
+        vel[j] = v
+        d.setpoint(p, vel)
+        k += 1
+        time.sleep(0.040 if k % 10 == 0 else 0.004)   # every 10th packet: a 40 ms stall
+    stop[0] = True
+    th.join()
+    assert min(samples) > 0.6 * v and max(samples) < 1.4 * v, (min(samples), max(samples))

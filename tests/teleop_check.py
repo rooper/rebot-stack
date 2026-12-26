@@ -81,6 +81,7 @@ def main():
         time.sleep(3.2)                                  # agent tools wait out the pad holdoff
         if not go(x, y, z):
             continue
+        time.sleep(1.0)                                  # let the planned move settle before measuring
         hold_test(pub, name)
         for dname, axes in DIRS:
             time.sleep(3.2)

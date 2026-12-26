@@ -304,9 +304,18 @@ class Driver:
             sp = self.sp
             fresh = sp is not None and now - sp[2] < s.setpoint_timeout_s
             if fresh and self.captured:
-                goal = list(sp[0])
-                # velocity feed-forward only while setpoints are current; a stalled stream must not extrapolate
-                vff = list(sp[1]) if sp[1] and now - sp[2] < 0.02 else [0.0] * self.n
+                # A loaded host delivers the stream in bursts. Ride through short gaps by carrying the
+                # last setpoint forward at its velocity (bounded), so a move doesn't brake at every late
+                # packet and surge when it lands. Past stream_extrapolate_s the goal stops and the arm
+                # decelerates onto it; past setpoint_timeout_s it holds.
+                age = now - sp[2]
+                if sp[1] and age < s.stream_extrapolate_s:
+                    goal = [p + v * age for p, v in zip(sp[0], sp[1])]
+                    vff = list(sp[1])
+                else:
+                    goal, vff = list(sp[0]), [0.0] * self.n
+                if sp[1] and age >= s.stream_extrapolate_s:
+                    goal = [p + v * s.stream_extrapolate_s for p, v in zip(sp[0], sp[1])]
                 self.hold = list(self.target)
             elif self.captured and not fresh:
                 self.captured = False
