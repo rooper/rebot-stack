@@ -9,14 +9,14 @@ class Policy:
     # TCP workspace box in base_link (metres). Targets outside are refused.
     x: tuple = (-0.15, 0.65)
     y: tuple = (-0.55, 0.55)
-    z: tuple = (0.02, 0.75)
+    z: tuple = (0.01, 0.75)          # tool point; pointing down, the fingertips sit ~6 mm below it
     max_speed: float = 0.5           # cap on velocity/acceleration scaling an agent may request (0..1]
     default_speed: float = 0.25
     max_step_m: float = 0.40         # largest single relative translation
     max_step_rad: float = 1.6        # largest single relative rotation
     gripper_max_width: float = 0.08  # jaw opening (2 x finger travel); full open not yet measured
     allow_enable: bool = True        # may agents arm the robot themselves?
-    named_poses: dict = field(default_factory=lambda: {"home", "ready"})
+    named_poses: dict = field(default_factory=lambda: {"home", "ready", "hover"})
 
 
 class Refused(Exception):

@@ -31,6 +31,7 @@ ARM_JOINTS = [f"joint{i}" for i in range(1, 7)]
 NAMED = {
     "home": [0.0, 0.0, 0.0, -0.05, 0.0, 0.0],
     "ready": [0.0, -1.0, -1.2, 0.6, 0.0, 0.0],
+    "hover": [0.0, -1.521, -1.152, 1.202, 0.0, 0.0],   # gripper straight down, 12 cm over the table
 }
 ERR = {v: k for k, v in MoveItErrorCodes.__dict__.items() if k.isupper() and isinstance(v, int)}
 

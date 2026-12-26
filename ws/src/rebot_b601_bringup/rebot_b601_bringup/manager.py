@@ -32,7 +32,8 @@ from builtin_interfaces.msg import Duration
 CONTROLLERS = ["arm_controller", "gripper_controller"]
 ARM_JOINTS = [f"joint{i}" for i in range(1, 7)]
 HOME = [0.0, 0.0, 0.0, -0.05, 0.0, 0.0]   # J4 just clear of the forearm
-READY = [0.0, -1.0, -1.2, 0.6, 0.0, 0.0]   # SRDF "ready": arm out over the table, clear of all limits
+READY = [0.0, -1.0, -1.2, 0.6, 0.0, 0.0]     # SRDF "ready": arm out over the table, clear of all limits
+HOVER = [0.0, -1.521, -1.152, 1.202, 0.0, 0.0]  # SRDF "hover": gripper straight down, 12 cm over the table
 
 
 class Manager(Node):
@@ -68,6 +69,7 @@ class Manager(Node):
         self.ready_lock = threading.Lock()
         for name, fn in [("enable", self.enable), ("park", self.park), ("home", self.home), ("hold", self.hold),
                          ("ready", self.ready),
+                         ("hover", self.hover),
                          ("clear", self.clear), ("disable", self.disable), ("disable_force", self.disable_force)]:
             self.create_service(Trigger, f"/rebot/{name}", self._wrap(fn), callback_group=self.cb)
         self.create_timer(0.1, self.tick, callback_group=self.cb)
@@ -258,14 +260,21 @@ class Manager(Node):
 
     def ready(self):
         """Planned, collision-checked move to the ready pose (a good start for jogging)."""
+        return self.planned_move("ready", READY)
+
+    def hover(self):
+        """Planned move to the top-down pick-and-place start pose."""
+        return self.planned_move("hover", HOVER)
+
+    def planned_move(self, name, joints):
         if not self.ready_lock.acquire(blocking=False):
-            return False, "already moving to the ready pose"
+            return False, "a planned move is already running"
         try:
-            return self._ready()
+            return self._planned_move(name, joints)
         finally:
             self.ready_lock.release()
 
-    def _ready(self):
+    def _planned_move(self, name, joints):
         if self.state.get("mode") != "ACTIVE":
             return False, f"arm is {self.state.get('mode')}: enable it first"
         if not self.move_group.wait_for_server(timeout_sec=3.0):
@@ -278,7 +287,7 @@ class Manager(Node):
             while not f.done() and time.monotonic() - t0 < 2.0:
                 time.sleep(0.01)
             if not (f.done() and f.result().success):
-                return False, "could not pause MoveIt Servo before the ready move"
+                return False, f"could not pause MoveIt Servo before the {name} move"
         g = MoveGroup.Goal()
         r = g.request
         r.group_name = "arm"
@@ -288,7 +297,7 @@ class Manager(Node):
         r.start_state.is_diff = True
         r.goal_constraints = [Constraints(joint_constraints=[
             JointConstraint(joint_name=n, position=v, tolerance_above=0.01, tolerance_below=0.01, weight=1.0)
-            for n, v in zip(ARM_JOINTS, READY)])]
+            for n, v in zip(ARM_JOINTS, joints)])]
         g.planning_options.plan_only = False
         g.planning_options.replan = True
         g.planning_options.replan_attempts = 3
@@ -297,16 +306,16 @@ class Manager(Node):
         while not send.done() and time.monotonic() - t0 < 5:
             time.sleep(0.02)
         if not send.done() or not send.result().accepted:
-            return False, "ready move rejected by MoveIt"
+            return False, f"{name} move rejected by MoveIt"
         res = send.result().get_result_async()
         while not res.done() and time.monotonic() - t0 < 60:
             time.sleep(0.02)
         if not res.done():
-            return False, "ready move timed out"
+            return False, f"{name} move timed out"
         code = res.result().result.error_code.val
         if code != MoveItErrorCodes.SUCCESS:
-            return False, f"ready move failed (MoveIt error {code})"
-        return True, "at ready pose"
+            return False, f"{name} move failed (MoveIt error {code})"
+        return True, f"at {name} pose"
 
     def hold(self):
         if self.hardware == "mock":

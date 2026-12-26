@@ -67,6 +67,8 @@ class Driver:
         self.last_seq = [None] * self.n
         self.miss = [0] * self.n
         self.seen_enabled = [False] * self.n   # motor has acked enable since the last enable()
+        self.sp_rx_t = 0.0                      # arrival time of the last streamed setpoint
+        self.sp_gap_max = 0.0                   # longest gap between setpoints while captured (s)
         self.enable_retry_t = [0.0] * self.n
         self.comm_ok = False
         self.comm_msg = "waiting for motors"
@@ -77,6 +79,7 @@ class Driver:
         self.direct_goal = None         # (pos list, speed scale) from move_joints()
         self.park_after_home = False
         self.park_stage = 0
+        self.home_stage = 0
         self.home_speed = cfg.safety.home_speed_rad_s
         self.max_acc = [getattr(j, "max_acc", 0) or 4.0 * j.max_vel for j in cfg.joints]
         # stats
@@ -303,6 +306,12 @@ class Driver:
                     self.message = "active: holding (move complete)"
         elif self.mode == Mode.HOMING:
             pose = dict(self.cfg.home)
+            order = self.cfg.home_order
+            if self.home_stage < len(order):    # joints of later stages hold where they are
+                later = {n for g in order[self.home_stage + 1:] for n in g}
+                for i, j in enumerate(self.cfg.joints):
+                    if j.name in later:
+                        pose[j.name] = self.hold[i]
             if self.park_stage == 1:
                 pose.update(self.cfg.park_rest)
             goal = [pose.get(j.name, self.meas[i]) if j.gravity else self.target[i]
@@ -310,7 +319,9 @@ class Driver:
             vmax_scale = None if self.park_stage == 0 else 0.3
             if self._reached(goal, tol=0.01 if self.park_stage == 0 else 0.004):
                 self.hold = list(goal)
-                if self.park_after_home and self.park_stage == 0 and self.cfg.park_rest:
+                if self.home_stage < len(order) - 1:
+                    self.home_stage += 1             # next stage starts on the next cycle
+                elif self.park_after_home and self.park_stage == 0 and self.cfg.park_rest:
                     self.park_stage = 1          # lower onto the rest contact, then torque off
                     self.message = "parking: lowering onto rest"
                 elif self.park_after_home:
@@ -489,6 +500,8 @@ class Driver:
             self.mode = Mode.HOMING
             self.park_after_home = park
             self.park_stage = 0
+            self.home_stage = 0
+            self.hold = list(self.target)
             self.message = "parking: moving home, then torque off" if park else "homing"
             self.event("park" if park else "home")
             return self.message
@@ -560,6 +573,11 @@ class Driver:
     def setpoint(self, pos, vel=None):
         """Streamed setpoint (joint units). Called by the UDP server at the client's rate."""
         now = self.clock()
+        gap = now - self.sp_rx_t
+        self.sp_rx_t = now
+        if self.captured and gap > 0.1:
+            self.sp_gap_max = max(self.sp_gap_max, gap)
+            self.event("setpoint_gap", ms=round(gap * 1000, 1))
         with self.lock:
             if len(pos) != self.n or (vel is not None and len(vel) != self.n):
                 self.stream_error = f"setpoint has {len(pos)} joints, expected {self.n}"
@@ -613,7 +631,8 @@ class Driver:
                          "cycle_ms_p99": round(cm[int(len(cm) * 0.99)], 3) if cm else None,
                          "gap_ms_p99": round(sorted(self.gap_ms)[int(len(self.gap_ms) * 0.99)], 2) if self.gap_ms else None,
                          "gap_ms_max": round(self.gap_max_ms, 1),
-                         "gap_ms_max_torque_on": round(self.gap_max_torque_ms, 1), "gaps_over_20ms": self.gaps_over_20ms},
+                         "gap_ms_max_torque_on": round(self.gap_max_torque_ms, 1), "gaps_over_20ms": self.gaps_over_20ms,
+                         "setpoint_gap_ms_max": round(self.sp_gap_max * 1000, 1)},
             }
 
     def info(self):

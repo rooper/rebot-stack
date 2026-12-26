@@ -215,7 +215,8 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
 
     @tool
     def go_to_named_pose(name: str, speed: float | None = None) -> dict:
-        """Move to a named pose: 'home' (folded, all zeros) or 'ready' (raised, gripper forward-down)."""
+        """Move to a named pose: 'home' (folded, all zeros), 'ready' (raised, gripper forward-down) or
+        'hover' (gripper straight down, 12 cm above the table: the start for pick and place)."""
         if name not in NAMED:
             raise Refused(f"unknown pose {name!r}; choose from {sorted(NAMED)}")
         sp = safety.clamp_speed(policy, speed)
@@ -247,6 +248,55 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
         safety.check_gripper(policy, width_m)
         arm.ready_check()
         return {"ok": True, **arm.gripper(width_m)}
+
+    APPROACH = 0.08   # pick/place: approach and retreat straight down/up from this far above
+
+    def top_down(x, y, z, yaw, speed):
+        """Move above (x, y), gripper pointing straight down, then straight down to z."""
+        q = safety.rpy_to_quat(0.0, math.pi, yaw)
+        above = (x, y, z + APPROACH)
+        arm.run(arm.pose_constraints(above, q), speed, goal_pose=(above, q))
+        arm.run(arm.pose_constraints((x, y, z), q), speed * 0.5, linear=True, goal_pose=((x, y, z), q))
+        return q, above
+
+    def retreat(above, q, speed):
+        arm.run(arm.pose_constraints(above, q), speed * 0.5, linear=True, goal_pose=(above, q))
+
+    @tool
+    def pick(x: float, y: float, z: float = 0.015, yaw: float = 0.0, speed: float | None = None) -> dict:
+        """Pick up a small object from the table with the gripper pointing straight down: open, move
+        8 cm above (x, y), descend straight down to tool-point height z, close, lift straight up.
+        z: metres above the table for the point between the fingertips (about half the object's
+        height, at least 0.01). yaw: gripper rotation about vertical (radians; 0 = jaws close along y).
+        Fails (ok=false) if the fingers close on nothing."""
+        safety.check_finite(x=x, y=y, z=z, yaw=yaw)
+        safety.check_position(policy, x, y, z)
+        safety.check_position(policy, x, y, z + APPROACH)
+        sp = safety.clamp_speed(policy, speed)
+        arm.ready_check()
+        arm.gripper(0.07)
+        q, above = top_down(x, y, z, yaw, sp)
+        g = arm.gripper(0.0)
+        retreat(above, q, sp)
+        if not g["blocked_by_object"]:
+            raise ArmError(f"closed on nothing at ({x:.3f}, {y:.3f}, {z:.3f}): the object is not "
+                           "between the fingers. Check its position (and height for z) and try again.")
+        return done({"holding": True, "width_m": g["width_m"]})
+
+    @tool
+    def place(x: float, y: float, z: float = 0.015, yaw: float = 0.0, speed: float | None = None) -> dict:
+        """Put down the held object: move 8 cm above (x, y) pointing straight down, descend to tool-point
+        height z (the same z it was picked at, plus the height of anything it is placed on), open,
+        lift straight up."""
+        safety.check_finite(x=x, y=y, z=z, yaw=yaw)
+        safety.check_position(policy, x, y, z)
+        safety.check_position(policy, x, y, z + APPROACH)
+        sp = safety.clamp_speed(policy, speed)
+        arm.ready_check()
+        q, above = top_down(x, y, z, yaw, sp)
+        arm.gripper(0.07)
+        retreat(above, q, sp)
+        return done({"holding": False})
 
     @tool
     def add_box(name: str, size_x: float, size_y: float, size_z: float, x: float, y: float, z: float) -> dict:
@@ -290,7 +340,10 @@ def main(argv=None):
         for _ in range(60):
             try:
                 arm.add_box("floor", (1.6, 1.6, 0.02), (0.0, 0.0, floor_z - 0.011))
-                arm.allow_contact("floor", ["base_link", "link1"])   # the base stands on it
+                # the base stands on it; fingertips touch it when picking flat things (the real
+                # table stops them). Without this, touching it left Servo and MoveIt both refusing
+                # every move ("start state in collision").
+                arm.allow_contact("floor", ["base_link", "link1", "finger_left_link", "finger_right_link"])
                 arm.get_logger().info("added floor to the planning scene")
                 return
             except ArmError:

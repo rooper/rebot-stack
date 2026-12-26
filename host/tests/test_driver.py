@@ -377,3 +377,21 @@ def test_park_lowers_wrist_onto_rest_before_torque_off(rig):
     assert wait(lambda: d.mode == Mode.IDLE, 20), d.message
     j4 = idx(d, "joint4")
     assert abs(d.meas[j4] - 0.005) < 0.006, d.meas[j4]
+
+
+def test_home_moves_wrist_before_folding_the_arm(rig):
+    """From the hover pose (J4 +1.2) folding the elbow first drove the wrist into the forearm."""
+    d, sim = rig
+    active(d)
+    pose(d, joint2=-1.521, joint3=-1.152)
+    pose(d, joint4=1.202)
+    j3, j4 = idx(d, "joint3"), idx(d, "joint4")
+    d.home(park=True)
+    worst = -10.0
+    t0 = time.monotonic()
+    while d.mode != Mode.IDLE and time.monotonic() - t0 < 30:
+        if d.meas[j3] > -0.3:                 # elbow in the fold zone: wrist must already be down
+            worst = max(worst, d.meas[j4])
+        time.sleep(0.005)
+    assert d.mode == Mode.IDLE, d.message
+    assert worst < 0.012, worst

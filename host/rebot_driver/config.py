@@ -61,6 +61,7 @@ class Config:
     payload_com_m: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     sim_contacts: list = field(default_factory=list)
     park_rest: dict = field(default_factory=dict)
+    home_order: list = field(default_factory=list)   # stages of joint names; each reaches home before the next
 
     @property
     def names(self):
@@ -90,4 +91,5 @@ def load(path):
     return Config(raw.get("robot", "arm"), raw.get("transport", "dm_serial"), raw.get("port", ""),
                   float(raw.get("rate_hz", 250)), urdf, joints, safety, home,
                   float(payload.get("mass_kg", 0.0)), list(payload.get("com_m", [0, 0, 0])),
-                  list((raw.get("sim") or {}).get("contacts", [])), dict(raw.get("park_rest") or {}))
+                  list((raw.get("sim") or {}).get("contacts", [])), dict(raw.get("park_rest") or {}),
+                  [list(g) for g in (raw.get("home_order") or [])])

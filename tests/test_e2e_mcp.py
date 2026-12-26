@@ -90,6 +90,9 @@ def test_workspace_refusals():
 
 
 def test_obstacle_goal_explained():
+    if call("get_state")["mode"] != "ACTIVE":
+        assert call("enable")["ok"]
+    assert call("gripper", action="close")["ok"]      # open jaws (70 mm) would fit around the 6 cm box
     call("add_box", name="block", size_x=0.06, size_y=0.06, size_z=0.3, x=0.30, y=-0.10, z=0.15)
     try:
         r = call("move_to_pose", x=0.30, y=-0.10, z=0.15)
@@ -109,6 +112,22 @@ def test_gripper():
     r = call("gripper", action="close")
     assert r["ok"] and r["width_m"] < 0.005, r
     assert call("gripper", width_m=0.2)["ok"] is False
+
+
+def test_pick_and_place_top_down():
+    """Simulated fingers close on nothing, so pick must fail loudly and leave the arm lifted; place works."""
+    if call("get_state")["mode"] != "ACTIVE":
+        assert call("enable")["ok"]
+    r = call("pick", x=0.28, y=0.05, z=0.015)
+    assert r["ok"] is False and "closed on nothing" in r["error"], r
+    st = call("get_state")
+    assert abs(st["tcp"]["xyz"][2] - 0.095) < 0.01, st["tcp"]          # retreated 8 cm up
+    x, y, z, w = st["tcp"]["quat_xyzw"]
+    assert 1 - 2 * (x * x + y * y) < -0.995                             # gripper pointing down
+    r = call("place", x=0.22, y=-0.08, z=0.015, yaw=0.5)
+    assert r["ok"] and r["holding"] is False, r
+    assert call("pick", x=0.28, y=0.05, z=0.002)["ok"] is False         # below the workspace floor
+    assert call("go_to_named_pose", name="hover")["ok"]
 
 
 def test_stop_during_motion():

@@ -4,15 +4,25 @@ Expects sensor_msgs/Joy in the layout published by host/gamepad_bridge.py (SDL s
   axes:    0 LX(right+) 1 LY(up+) 2 RX(right+) 3 RY(up+) 4 LT(0..1) 5 RT(0..1)
   buttons: 0 A 1 B 2 X 3 Y 4 LB 5 RB 6 Back 7 Start 8 Guide 9 LS 10 RS 11 Up 12 Down 13 Left 14 Right
 
-Controls (hold LB = dead-man; releasing it stops motion, the arm holds):
+Two modes (Y toggles). Hold LB = dead-man in both; releasing it stops motion, the arm holds.
+
+Top-down (default, for pick and place): the gripper is held pointing straight down.
+  LB + left stick      move over the table               LB + right stick Y   down / up
+  LB + right stick X   turn the gripper                  LB + RB + sticks     slow (precise)
+  LB + A               hover pose (gripper down, 12 cm over the table)
+  A                    open / close the gripper
+  The fingertips stop a few mm above the table; jogging up or sideways always works.
+
+Free (6-DOF):
   LB + left stick      move in the horizontal plane      LB + right stick Y   up / down
   LB + right stick X   rotate about vertical (yaw)       LB + RB + sticks     tilt (roll / pitch)
   LB + D-pad           wrist roll / pitch                X                    toggle base / tool frame
-  RT / LT              close / open gripper              B                    stop and hold
-  LB + Y               home                              hold Start 1 s       enable (arm)
   LB + A               ready pose (start here: home is folded at joint limits)
-  hold Back 1 s        park (home, then torque off)
+
+Both: RT / LT close / open gripper gradually, B stop and hold, LB + Y home,
+      hold Start 1 s enable, hold Back 1 s park (home, then torque off).
 """
+
 
 import threading
 import time
@@ -22,16 +32,21 @@ from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import TwistStamped
 from moveit_msgs.msg import ServoStatus
 from moveit_msgs.srv import ServoCommandType
-from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.time import Time
 from sensor_msgs.msg import JointState, Joy
 from std_msgs.msg import String
 from std_srvs.srv import SetBool, Trigger
+from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 A, B, X, Y, LB, RB, BACK, START = 0, 1, 2, 3, 4, 5, 6, 7
 UP, DOWN, LEFT, RIGHT = 11, 12, 13, 14
+
+
+from .teleop_math import GRIP_OPEN, TIP_BELOW_TCP, quat_to_zaxis, top_down_twist  # noqa: E402
 
 
 def dz(v, d=0.12):
@@ -52,12 +67,16 @@ class JoyTeleop(Node):
         self.twist_pub = self.create_publisher(TwistStamped, "/servo_node/delta_twist_cmds", 10)
         self.grip_pub = self.create_publisher(JointTrajectory, "/gripper_controller/joint_trajectory", 10)
         self.status_pub = self.create_publisher(String, "/rebot/teleop_status", 10)
-        self.create_subscription(Joy, "/joy", self.on_joy, 10, callback_group=self.cb)
+        # one /joy message at a time: parallel callbacks both saw a fresh button edge (double presses)
+        self.create_subscription(Joy, "/joy", self.on_joy, 10, callback_group=MutuallyExclusiveCallbackGroup())
         self.create_subscription(JointState, "/joint_states", self.on_js, 10, callback_group=self.cb)
         self.srv_type = self.create_client(ServoCommandType, "/servo_node/switch_command_type", callback_group=self.cb)
         self.srv_pause = self.create_client(SetBool, "/servo_node/pause_servo", callback_group=self.cb)
         self.rebot = {n: self.create_client(Trigger, f"/rebot/{n}", callback_group=self.cb)
-                      for n in ("enable", "park", "home", "hold", "ready")}
+                      for n in ("enable", "park", "home", "hold", "ready", "hover")}
+        self.tf = Buffer()
+        self.tf_listener = TransformListener(self.tf, self)
+        self.top_down = self.declare_parameter("top_down", True).value
         self.busy = None          # name of a planned move in progress; jogging waits for it
         self.last_hint = 0.0
         self.create_subscription(ServoStatus, "/servo_node/status", self.on_servo_status, 10,
@@ -113,15 +132,15 @@ class JoyTeleop(Node):
             return
         hint = None
         if m.code == ServoStatus.JOINT_BOUND:
-            hint = f"{m.message}: press LB+A to go to the ready pose, then jog"
+            hint = f"{m.message}: jog back, or press LB+A for the {'hover' if self.top_down else 'ready'} pose"
         elif m.code in (ServoStatus.HALT_FOR_SINGULARITY, ServoStatus.HALT_FOR_COLLISION):
-            hint = f"{m.message}: jog back the way you came, or press LB+A for the ready pose"
+            hint = f"{m.message}: jog back the way you came, or press LB+A for the {'hover' if self.top_down else 'ready'} pose"
         if hint:
             self.last_hint = time.monotonic()
             self.say(hint)
 
     def call(self, name):
-        if name in ("home", "ready"):
+        if name in ("home", "ready", "hover"):
             if self.busy:
                 self.say(f"still moving to {self.busy}: wait for it to finish")
                 return
@@ -178,15 +197,28 @@ class JoyTeleop(Node):
         if pressed(B):
             self.stop_twist()
             self.call("hold")
-        if pressed(X):
+        if pressed(X) and not self.top_down:
             self.frame_tool = not self.frame_tool
             self.say(f"jog frame: {'tool' if self.frame_tool else 'base'}")
+        if pressed(Y) and not b[LB]:
+            self.stop_twist()
+            self.top_down = not self.top_down
+            self.say("mode: top-down (gripper points down; LB+A hover)" if self.top_down
+                     else "mode: free 6-DOF (LB+A ready)")
         if b[LB] and pressed(Y):
             self.stop_twist()
             self.call("home")
         if b[LB] and pressed(A):
             self.stop_twist()
-            self.call("ready")
+            self.call("hover" if self.top_down else "ready")
+        if pressed(A) and not b[LB] and self.grip_meas is not None:
+            target = 0.0 if self.grip_meas > 0.01 else GRIP_OPEN
+            self.grip = None
+            t = JointTrajectory()
+            t.joint_names = ["finger_left"]
+            t.points = [JointTrajectoryPoint(positions=[target], time_from_start=Duration(nanosec=800_000_000))]
+            self.grip_pub.publish(t)
+            self.say("gripper: closing" if target == 0.0 else "gripper: opening")
 
         # gripper: rate control from triggers, always available
         rate = (ax[4] - ax[5]) * self.grip_speed   # LT opens (+), RT closes (-)
@@ -212,6 +244,25 @@ class JoyTeleop(Node):
             m.header.stamp = self.get_clock().now().to_msg()
             m.header.frame_id = self.tool if self.frame_tool else self.base
             lx, ly, rx, ry = dz(ax[0]), dz(ax[1]), dz(ax[2]), dz(ax[3])
+            if self.top_down:
+                try:
+                    tr = self.tf.lookup_transform(self.base, self.tool, Time())
+                except Exception as e:
+                    self.say(f"top-down mode needs the tool pose and cannot get it: {e}")
+                    self.stop_twist()
+                    self.prev = b
+                    return
+                r, t = tr.transform.rotation, tr.transform.translation
+                za = quat_to_zaxis((r.x, r.y, r.z, r.w))
+                (vx, vy, vz), (wx, wy, wz) = top_down_twist(za, t.z - TIP_BELOW_TCP * max(0.0, -za[2]),
+                                                            lx, ly, rx, ry, self.lin, self.ang, b[RB])
+                m.header.frame_id = self.base
+                m.twist.linear.x, m.twist.linear.y, m.twist.linear.z = vx, vy, vz
+                m.twist.angular.x, m.twist.angular.y, m.twist.angular.z = wx, wy, wz
+                self.twist_pub.publish(m)
+                self.moving = True
+                self.prev = b
+                return
             if b[RB]:
                 m.twist.angular.x = -lx * self.ang
                 m.twist.angular.y = ly * self.ang

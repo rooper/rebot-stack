@@ -33,6 +33,8 @@ class UdpServer:
         threading.Thread(target=self._tx, name="udp-tx", daemon=True).start()
 
     def _rx(self):
+        from .rt import harden_thread
+        harden_thread()          # setpoints feed the control loop: same scheduling class as it
         while self.running:
             try:
                 data, addr = self.sock.recvfrom(2048)

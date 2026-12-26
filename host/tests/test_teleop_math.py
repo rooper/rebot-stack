@@ -1,0 +1,51 @@
+"""Top-down gamepad maths (ws/src/rebot_b601_bringup/rebot_b601_bringup/teleop_math.py)."""
+
+import importlib.util
+import math
+import os
+
+P = os.path.join(os.path.dirname(__file__), "..", "..", "ws", "src", "rebot_b601_bringup",
+                 "rebot_b601_bringup", "teleop_math.py")
+spec = importlib.util.spec_from_file_location("teleop_math", P)
+tm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tm)
+
+DOWN = (0.0, 0.0, -1.0)
+
+
+def tw(zaxis=DOWN, tip=0.1, lx=0.0, ly=0.0, rx=0.0, ry=0.0, slow=False):
+    return tm.top_down_twist(zaxis, tip, lx, ly, rx, ry, 0.1, 0.8, slow)
+
+
+def test_pointing_down_needs_no_correction():
+    (v, w) = tw(ly=1.0)
+    assert v == (0.1, -0.0, 0.0) and w[0] == 0 and w[1] == 0
+
+
+def test_tilted_tool_is_turned_back_down():
+    a = 0.3                                     # tilted toward +x
+    z = (math.sin(a), 0.0, -math.cos(a))
+    _, (wx, wy, _) = tw(zaxis=z)
+    # d z/dt = w x z must point back toward -x
+    dzx = wy * z[2] - 0.0 * z[1]
+    assert dzx < 0 and abs(wx) < 1e-9
+
+
+def test_table_guard_blocks_only_downward():
+    assert tw(tip=0.003, ry=-1.0)[0][2] == 0.0      # at the stop: no further down
+    assert tw(tip=0.003, ry=1.0)[0][2] > 0.09       # up always works
+    assert tw(tip=0.003, lx=1.0)[0][1] < -0.09      # sideways always works
+    slow = tw(tip=0.015, ry=-1.0)[0][2]
+    assert abs(slow + 2.0 * 0.011) < 1e-9            # 2/s x 11 mm left
+    assert tw(tip=0.2, ry=-1.0)[0][2] == -0.1        # full speed far above
+
+
+def test_slow_mode_and_yaw():
+    assert tw(ly=1.0, slow=True)[0][0] == 0.1 * 0.3
+    assert tw(rx=1.0)[1][2] == -0.8
+
+
+def test_quat_to_zaxis():
+    # rotation pi about y: tool z points down
+    z = tm.quat_to_zaxis((0.0, 1.0, 0.0, 0.0))
+    assert all(abs(a - b) < 1e-9 for a, b in zip(z, DOWN))

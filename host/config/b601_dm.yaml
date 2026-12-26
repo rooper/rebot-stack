@@ -40,6 +40,10 @@ home: {joint1: 0.0, joint2: 0.0, joint3: 0.0, joint4: -0.05, joint5: 0.0, joint6
 # Park lowers these joints from home to just above their resting contact before torque off,
 # so nothing drops (from home J4 fell ~3 mm onto the forearm).
 park_rest: {joint4: 0.005}
+# Home the wrist before folding the arm: moving all joints at once folds the elbow while J4 is
+# still raised (from the hover pose J4 is +0.27 when J3 enters the fold) and drives the wrist into
+# the forearm. Wrist-first never takes any part of the gripper lower than where it started.
+home_order: [[joint4, joint5, joint6], [joint1, joint2, joint3]]
 
 sim:
   # self-contact the simulator models as extra end stops (the real wrist rests on the forearm when folded)

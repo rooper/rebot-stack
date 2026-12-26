@@ -55,15 +55,15 @@ def test_gamepad_enable_jog_release_park():
             joy_stream(pub, 0.3)
         joy_stream(pub, 1.5)                            # enable finishes (ramp, resync, wrist lift)
         assert S.call("get_state")["mode"] == "ACTIVE"
-        # from folded home every jog hits J2/J3 limits; LB+A plans a move to the ready pose
+        # from folded home every jog hits J2/J3 limits; LB+A plans a move to the hover pose
         joy_stream(pub, 0.3, buttons=[LB, 0])                  # A = button 0
         t0 = time.monotonic()
         while time.monotonic() - t0 < 30:
             j = S.call("get_state")["joints"]
-            if abs(j["joint2"] + 1.0) < 0.03 and abs(j["joint3"] + 1.2) < 0.03:
+            if at_hover(j):
                 break
             joy_stream(pub, 0.3)
-        assert abs(j["joint2"] + 1.0) < 0.03 and abs(j["joint3"] + 1.2) < 0.03, j
+        assert at_hover(j), j
         joy_stream(pub, 1.0)                                   # move finishes settling
         p0 = tcp()
         joy_stream(pub, 1.5, axes={1: 1.0}, buttons=[LB])      # LB + left stick up -> +X
@@ -117,11 +117,16 @@ def at_ready(j):
     return abs(j["joint2"] + 1.0) < 0.03 and abs(j["joint3"] + 1.2) < 0.03
 
 
-def wait_ready(pub, secs=30):
+def at_hover(j):
+    return abs(j["joint2"] + 1.521) < 0.03 and abs(j["joint4"] - 1.202) < 0.03
+
+
+def wait_ready(pub, secs=30, pose=None):
+    pose = pose or at_hover               # LB+A target in the default (top-down) mode
     t0 = time.monotonic()
     while time.monotonic() - t0 < secs:
         j = S.call("get_state")["joints"]
-        if j and at_ready(j):
+        if j and pose(j):
             return j
         joy_stream(pub, 0.3, buttons=[LB])
     raise AssertionError(f"not at ready after {secs} s: {S.call('get_state')['joints']}")
@@ -142,7 +147,7 @@ def test_ready_spam_while_jogging():
         joy_stream(pub, 1.0)
         joy_stream(pub, 1.2, axes={0: -1.0}, buttons=[LB])          # move away from ready (+Y)
         joy_stream(pub, 0.6)
-        assert not at_ready(S.call("get_state")["joints"])
+        assert not at_hover(S.call("get_state")["joints"])
         joy_stream(pub, 0.2, buttons=[LB, 0])                       # one clean press: MoveIt still alive
         wait_ready(pub, 20)
         joy_stream(pub, 1.0)
@@ -152,4 +157,71 @@ def test_ready_spam_while_jogging():
         assert tcp()[2] - p0[2] > 0.05, (p0, tcp())
     finally:
         time.sleep(3.5)                                             # agent tools wait out the pad holdoff
+        S.call("park")
+
+
+def tool_down_dot():
+    """cos(angle) between the tool's approach axis and straight down (1.0 = pointing down)."""
+    x, y, z, w = S.call("get_state")["tcp"]["quat_xyzw"]
+    return -(1 - 2 * (x * x + y * y))
+
+
+def test_top_down_pick_flow():
+    """Top-down mode (default): LB+A hover, lower to the table stop, escape up, move level, A toggles grip."""
+    pub = joy_pub()
+    time.sleep(1.0)
+    try:
+        if S.call("get_state")["mode"] != "ACTIVE":
+            assert S.call("enable")["ok"]
+        joy_stream(pub, 0.2, buttons=[LB, 0])                  # LB+A: hover pose
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 30:
+            j = S.call("get_state")["joints"]
+            if abs(j["joint2"] + 1.521) < 0.03 and abs(j["joint4"] - 1.202) < 0.03:
+                break
+            joy_stream(pub, 0.3, buttons=[LB])
+        assert abs(j["joint2"] + 1.521) < 0.03 and abs(j["joint4"] - 1.202) < 0.03, j
+        joy_stream(pub, 0.8)
+        assert tool_down_dot() > 0.999
+        joy_stream(pub, 5.0, axes={3: -1.0}, buttons=[LB])     # all the way down: stops above the table
+        joy_stream(pub, 0.5)
+        z = tcp()[2]
+        print("lowest tool point z", z)
+        assert 0.006 < z < 0.016, z                            # fingertips ~4 mm over the table
+        assert S.call("get_state")["mode"] == "ACTIVE"
+        joy_stream(pub, 1.0, axes={3: 1.0}, buttons=[LB])      # up always works from there
+        joy_stream(pub, 0.5)
+        assert tcp()[2] > z + 0.05, (z, tcp())
+        p0 = tcp()
+        joy_stream(pub, 1.5, axes={1: 1.0}, buttons=[LB])      # forward, gripper stays down
+        joy_stream(pub, 0.5)
+        p1 = tcp()
+        assert p1[0] - p0[0] > 0.08 and abs(p1[2] - p0[2]) < 0.01, (p0, p1)
+        assert tool_down_dot() > 0.995
+        w0 = S.call("get_state")["gripper_width_m"]
+        joy_stream(pub, 0.1, buttons=[0])                      # A alone: toggle the gripper
+        joy_stream(pub, 1.5)
+        w1 = S.call("get_state")["gripper_width_m"]
+        assert abs(w1 - w0) > 0.05, (w0, w1)
+    finally:
+        time.sleep(3.5)
+        S.call("park")
+
+
+def test_free_mode_ready():
+    """Y switches to free 6-DOF mode, where LB+A goes to the ready pose; Y switches back."""
+    Y = 3
+    pub = joy_pub()
+    time.sleep(1.0)
+    try:
+        if S.call("get_state")["mode"] != "ACTIVE":
+            assert S.call("enable")["ok"]
+        joy_stream(pub, 0.1, buttons=[Y])
+        joy_stream(pub, 0.3)
+        joy_stream(pub, 0.2, buttons=[LB, 0])
+        wait_ready(pub, pose=at_ready)
+    finally:
+        joy_stream(pub, 0.1, buttons=[Y])                  # back to top-down for the other tests
+        joy_stream(pub, 0.3)
+        time.sleep(3.5)
         S.call("park")
