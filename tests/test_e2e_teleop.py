@@ -13,6 +13,19 @@ S = Session()
 LB, START, BACK, B = 4, 7, 6, 1
 
 
+
+_ROS = {}
+
+
+def joy_pub():
+    """One rosbridge connection per test session (roslibpy's reactor cannot be restarted)."""
+    if "pub" not in _ROS:
+        ros = roslibpy.Ros(host="127.0.0.1", port=9090)
+        ros.run(timeout=10)
+        _ROS["pub"] = roslibpy.Topic(ros, "/joy", "sensor_msgs/msg/Joy")
+        _ROS["pub"].advertise()
+    return _ROS["pub"]
+
 def joy_stream(pub, secs, axes=None, buttons=()):
     ax = [0.0] * 6
     for k, v in (axes or {}).items():
@@ -31,10 +44,7 @@ def tcp():
 
 
 def test_gamepad_enable_jog_release_park():
-    ros = roslibpy.Ros(host="127.0.0.1", port=9090)
-    ros.run(timeout=10)
-    pub = roslibpy.Topic(ros, "/joy", "sensor_msgs/msg/Joy")
-    pub.advertise()
+    pub = joy_pub()
     time.sleep(1.0)
     try:
         if S.call("get_state")["mode"] != "IDLE":
@@ -75,16 +85,12 @@ def test_gamepad_enable_jog_release_park():
         assert S.call("get_state")["mode"] == "IDLE"
     finally:
         pub.unadvertise()
-        ros.terminate()
 
 
 def test_operator_overrides_agent():
     """Human override: LB during an agent move stops it; agent commands wait until the pad is released."""
     import threading
-    ros = roslibpy.Ros(host="127.0.0.1", port=9090)
-    ros.run(timeout=10)
-    pub = roslibpy.Topic(ros, "/joy", "sensor_msgs/msg/Joy")
-    pub.advertise()
+    pub = joy_pub()
     time.sleep(1.0)
     S = Session()
     try:
@@ -105,4 +111,3 @@ def test_operator_overrides_agent():
         assert S.call("move_relative", dz=0.02)["ok"]           # released long enough: agent may move
     finally:
         S.call("park")
-        ros.terminate()

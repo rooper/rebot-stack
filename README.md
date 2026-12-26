@@ -65,6 +65,7 @@ Frames: `base_link`, with +X forward, +Y left, +Z up. `gripper_tcp` sits between
 | Motor silent, fault code, > 70 °C | FAULT: other joints hold |
 | Pose drifts > 0.1 rad while enabling | FAULT: hold (gravity model or gains wrong) |
 | Setpoint stream that doesn't start at the arm | refused; controllers resync from the current pose |
+| Operator holds LB (or Start/Back) on the gamepad | any agent motion stops; agent commands are refused until the pad has been released for 3 s |
 | Disable away from home | refused: use `park`, or `force` while supporting the arm |
 | Driver process stalls > 200 ms or dies | motors' own CAN timeout trips and **the arm goes limp**. This is the one unprotected case. Loop stalls measured at ≤ 72 ms under load. |
 
