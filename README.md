@@ -82,6 +82,15 @@ Torque is only cut by `park` (at home) or an explicit disable. The driver keeps 
 | `ws/src/rebot_b601_bringup` | launch, arm manager, gamepad teleop, RViz config |
 | `ws/src/rebot_mcp` | MCP server and safety policy |
 
+## Acceptance test (real arm, person present)
+
+```sh
+./rebot up real
+host/.venv/bin/python tests/acceptance.py      # pauses before each step; Ctrl-C parks
+```
+
+Checks: preflight, enable and hold, per-joint moves, straight-line moves, gripper, park. Each step prints PASS or FAIL with measurements.
+
 ## Tests
 
 ```sh

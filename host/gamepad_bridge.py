@@ -42,12 +42,23 @@ def read(c):
     return [max(-1.0, min(1.0, a)) for a in axes], [int(c.get_button(b)) for b in BUTTONS]
 
 
+_last_note = None
+
+
 def open_controller():
+    global _last_note
     sdlc.init()
+    raw = []
     for i in range(pygame.joystick.get_count()):
         if sdlc.is_controller(i):
             c = sdlc.Controller(i)
             return c, sdlc.name_forindex(i)
+        raw.append(pygame.joystick.Joystick(i).get_name())
+    note = (f"joystick(s) {raw} connected but not recognised as a standard gamepad (no SDL mapping); "
+            "use an Xbox/PlayStation-style controller") if raw else "no gamepad connected; waiting"
+    if note != _last_note:
+        print(note, flush=True)
+        _last_note = note
     return None, None
 
 
