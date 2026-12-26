@@ -376,7 +376,7 @@ def test_park_lowers_wrist_onto_rest_before_torque_off(rig):
     d.home(park=True)
     assert wait(lambda: d.mode == Mode.IDLE, 20), d.message
     j4 = idx(d, "joint4")
-    assert abs(d.meas[j4] - 0.005) < 0.006, d.meas[j4]
+    assert abs(d.meas[j4] - d.cfg.park_rest["joint4"]) < 0.006, d.meas[j4]
 
 
 def test_home_moves_wrist_before_folding_the_arm(rig):
@@ -394,7 +394,7 @@ def test_home_moves_wrist_before_folding_the_arm(rig):
             worst = max(worst, d.meas[j4])
         time.sleep(0.005)
     assert d.mode == Mode.IDLE, d.message
-    assert worst < 0.012, worst
+    assert worst < d.cfg.park_rest["joint4"] + 0.007, worst   # never above the forearm-contact pose
 
 
 def test_integral_removes_steady_state_error(rig):

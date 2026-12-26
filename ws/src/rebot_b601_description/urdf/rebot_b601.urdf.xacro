@@ -11,9 +11,9 @@
   <xacro:include filename="$(find rebot_b601_description)/urdf/rebot_b601.ros2_control.xacro"/>
 
   <!-- Fitted fingers: reBot Soft Gripper (Seeed SKU 100009143, 93 x 34 x 30 mm). Its tips reach
-       finger_ext past the stock finger tips (x = 0 in the finger links), modelled as a box on each
+       finger_ext past the stock finger tips (fitted against the table 2026-12-26) (x = 0 in the finger links), modelled as a box on each
        finger so collision checks and the table stop use the real tips. Stock fingers: finger_ext 0. -->
-  <xacro:arg name="finger_ext" default="0.028"/>
+  <xacro:arg name="finger_ext" default="0.045"/>
   <xacro:property name="ext" value="$(arg finger_ext)"/>
   <xacro:macro name="soft_tip" params="side sy">
     <link name="soft_tip_${side}">

@@ -22,12 +22,15 @@ payload:                       # added to the gravity model at end_link (experim
   mass_kg: 0.0
   com_m: [0.0, 0.0, 0.0]
 
+# offset (rad): joint = motor + offset. Calibrated 2026-12-26 against the table (4 fingertip-gap spots +
+# gripper tilt, residual <= 1.6 mm): motor zeros (set folded at home) read J2 0.84 deg high, J4 1.82 deg low.
+# Physical poses below (home, park_rest, sim contact) are shifted by the same offsets.
 # gains from Seeed reBotArm_control_py rebotarm_dm.yaml (MIT hold gains); kd capped at 5 by the protocol
 joints:
   - {name: joint1, motor_id: 0x01, feedback_id: 0x11, model: 4340P, kp: 120.0, kd: 5.0, min: -2.75, max: 2.75, max_vel: 1.5}
-  - {name: joint2, motor_id: 0x02, feedback_id: 0x12, model: 4340P, kp: 120.0, kd: 5.0, min: -3.09, max: 0.0, max_vel: 1.5}
+  - {name: joint2, motor_id: 0x02, feedback_id: 0x12, model: 4340P, kp: 120.0, kd: 5.0, min: -3.09, max: -0.014, max_vel: 1.5, offset: -0.0147}
   - {name: joint3, motor_id: 0x03, feedback_id: 0x13, model: 4340P, kp: 120.0, kd: 5.0, min: -3.09, max: 0.0, max_vel: 1.5}
-  - {name: joint4, motor_id: 0x04, feedback_id: 0x14, model: "4310", kp: 18.0, kd: 2.0, min: -1.82, max: 1.52, max_vel: 2.0}
+  - {name: joint4, motor_id: 0x04, feedback_id: 0x14, model: "4310", kp: 18.0, kd: 2.0, min: -1.82, max: 1.52, max_vel: 2.0, offset: 0.0317}
   - {name: joint5, motor_id: 0x05, feedback_id: 0x15, model: "4310", kp: 18.0, kd: 2.0, min: -1.52, max: 1.52, max_vel: 2.0}
   - {name: joint6, motor_id: 0x06, feedback_id: 0x16, model: "4310", kp: 18.0, kd: 2.0, min: -3.09, max: 3.09, max_vel: 2.0}
   # Gripper: URDF finger_left travel (m) = motor rad * -0.01 (closed at zero; -2.07 rad measured at half open).
@@ -35,11 +38,11 @@ joints:
   - {name: finger_left, motor_id: 0x07, feedback_id: 0x17, model: "4310", kp: 8.0, kd: 1.0, min: 0.0, max: 0.040,
      max_vel: 0.04, scale: -0.01, gravity: false, max_lead: 0.002}
 
-# Folded home. J4 sits just clear of the forearm (at J4 >= +0.01 the wrist touches it).
-home: {joint1: 0.0, joint2: 0.0, joint3: 0.0, joint4: -0.05, joint5: 0.0, joint6: 0.0}
+# Folded home. J4 sits just clear of the forearm (at J4 >= +0.042 the wrist touches it).
+home: {joint1: 0.0, joint2: -0.0147, joint3: 0.0, joint4: -0.0183, joint5: 0.0, joint6: 0.0}
 # Park lowers these joints from home to just above their resting contact before torque off,
 # so nothing drops (from home J4 fell ~3 mm onto the forearm).
-park_rest: {joint4: 0.005}
+park_rest: {joint4: 0.0367}
 # Home the wrist before folding the arm: moving all joints at once folds the elbow while J4 is
 # still raised (from the hover pose J4 is +0.27 when J3 enters the fold) and drives the wrist into
 # the forearm. Wrist-first never takes any part of the gripper lower than where it started.
@@ -48,4 +51,4 @@ home_order: [[joint4, joint5, joint6], [joint1, joint2, joint3]]
 sim:
   # self-contact the simulator models as extra end stops (the real wrist rests on the forearm when folded)
   contacts:
-    - {joint: joint4, max: 0.01, when: {joint2: [-0.3, 0.1], joint3: [-0.3, 0.1]}}
+    - {joint: joint4, max: 0.0417, when: {joint2: [-0.3, 0.1], joint3: [-0.3, 0.1]}}
