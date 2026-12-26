@@ -115,7 +115,9 @@ def stop_holds():
     call("go_to_named_pose", name="ready", speed=0.3)
     st = drv()
     assert st["mode"] == "ACTIVE" and not st["fault"], st["message"]
-    return f"no faults; loop max gap {st['loop']['gap_ms_max']} ms"
+    g = st["loop"]["gap_ms_max_torque_on"]
+    assert g < 150, f"control loop stalled {g} ms with torque on (motor CAN timeout is 200 ms)"
+    return f"no faults; worst loop gap with torque on {g} ms"
 
 
 def park():

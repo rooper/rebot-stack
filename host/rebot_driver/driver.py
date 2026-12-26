@@ -83,6 +83,7 @@ class Driver:
         self.gap_ms = deque(maxlen=2500)     # time between cycle starts
         self.gaps_over_20ms = 0
         self.gap_max_ms = 0.0
+        self.gap_max_torque_ms = 0.0   # only gaps while motors are enabled can trip their CAN timeout
         self.events = deque(maxlen=200)
         self.log_path = None
         if log_dir:
@@ -154,6 +155,8 @@ class Driver:
                 g = (t0 - t_prev) * 1000
                 self.gap_ms.append(g)
                 self.gap_max_ms = max(self.gap_max_ms, g)
+                if self.enabled and self.mode != Mode.ENABLING:
+                    self.gap_max_torque_ms = max(self.gap_max_torque_ms, g)
                 if g > 20:
                     self.gaps_over_20ms += 1
             t_prev = t0
@@ -585,7 +588,8 @@ class Driver:
                          "cycle_ms_p50": round(cm[len(cm) // 2], 3) if cm else None,
                          "cycle_ms_p99": round(cm[int(len(cm) * 0.99)], 3) if cm else None,
                          "gap_ms_p99": round(sorted(self.gap_ms)[int(len(self.gap_ms) * 0.99)], 2) if self.gap_ms else None,
-                         "gap_ms_max": round(self.gap_max_ms, 1), "gaps_over_20ms": self.gaps_over_20ms},
+                         "gap_ms_max": round(self.gap_max_ms, 1),
+                         "gap_ms_max_torque_on": round(self.gap_max_torque_ms, 1), "gaps_over_20ms": self.gaps_over_20ms},
             }
 
     def info(self):

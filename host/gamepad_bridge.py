@@ -52,7 +52,7 @@ def open_controller():
     for i in range(pygame.joystick.get_count()):
         if sdlc.is_controller(i):
             c = sdlc.Controller(i)
-            return c, sdlc.name_forindex(i)
+            return c, c.name
         raw.append(pygame.joystick.Joystick(i).get_name())
     note = (f"joystick(s) {raw} connected but not recognised as a standard gamepad (no SDL mapping); "
             "use an Xbox/PlayStation-style controller") if raw else "no gamepad connected; waiting"
