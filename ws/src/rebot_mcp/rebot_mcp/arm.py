@@ -20,7 +20,7 @@ from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
 from rclpy.node import Node
-from sensor_msgs.msg import JointState
+from sensor_msgs.msg import JointState, Joy
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -72,6 +72,10 @@ class ArmClient(Node):
         self.motion_lock = threading.Lock()
         self.active_goal = None
         self.stop_requested = False
+        self.stop_reason = ""
+        # human override: the gamepad dead-man (LB), Start or Back means the operator has the arm
+        self.operator_t = 0.0
+        self.create_subscription(Joy, "/joy", self._joy, 10, callback_group=cb)
 
     # ------------------------------------------------------------------ state
     def _js(self, m):
@@ -96,7 +100,26 @@ class ArmClient(Node):
         tr, q = t.transform.translation, t.transform.rotation
         return (tr.x, tr.y, tr.z), (q.x, q.y, q.z, q.w)
 
+    OPERATOR_HOLDOFF_S = 3.0
+
+    def _joy(self, m):
+        b = list(m.buttons)
+        if any(b[i] for i in (4, 6, 7) if i < len(b)):       # LB, Back, Start
+            self.operator_t = time.monotonic()
+            g = self.active_goal
+            if g is not None and not self.stop_requested:
+                self.stop_reason = "the operator took control with the gamepad"
+                self.stop_requested = True
+                g.cancel_goal_async()
+
+    def operator_check(self):
+        idle = time.monotonic() - self.operator_t
+        if idle < self.OPERATOR_HOLDOFF_S:
+            raise ArmError("the operator is using the gamepad; agent commands are refused until it has been "
+                           f"released for {self.OPERATOR_HOLDOFF_S:.0f} s. Wait, or ask the operator.")
+
     def ready_check(self):
+        self.operator_check()
         st = self.status
         if not st:
             raise ArmError("no status from the arm manager yet; is the stack running?")
@@ -226,6 +249,7 @@ class ArmClient(Node):
             raise ArmError("another motion is in progress; call stop first or wait")
         try:
             self.stop_requested = False
+            self.stop_reason = ""
             g = self._request(constraints, speed, pipeline, planner, plan_only)
             t0 = time.monotonic()
             send = self.move.send_goal_async(g)
@@ -249,7 +273,7 @@ class ArmClient(Node):
             if code != MoveItErrorCodes.SUCCESS:
                 why = ERR.get(code, str(code))
                 if self.stop_requested:
-                    why = "stopped by request"
+                    why = self.stop_reason or "stopped by request"
                 elif code == MoveItErrorCodes.INVALID_MOTION_PLAN:
                     why = "every planned path grazed an obstacle or the arm (rejected by collision validation)"
                 elif code in (MoveItErrorCodes.START_STATE_IN_COLLISION, MoveItErrorCodes.START_STATE_INVALID):

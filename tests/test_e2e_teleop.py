@@ -76,3 +76,33 @@ def test_gamepad_enable_jog_release_park():
     finally:
         pub.unadvertise()
         ros.terminate()
+
+
+def test_operator_overrides_agent():
+    """Human override: LB during an agent move stops it; agent commands wait until the pad is released."""
+    import threading
+    ros = roslibpy.Ros(host="127.0.0.1", port=9090)
+    ros.run(timeout=10)
+    pub = roslibpy.Topic(ros, "/joy", "sensor_msgs/msg/Joy")
+    pub.advertise()
+    time.sleep(1.0)
+    S = Session()
+    try:
+        if S.call("get_state")["mode"] != "ACTIVE":
+            assert S.call("enable")["ok"]
+        assert S.call("go_to_named_pose", name="ready", speed=0.3)["ok"]
+        out = {}
+        t = threading.Thread(target=lambda: out.update(r=Session().call("go_to_named_pose", name="home",
+                                                                           speed=0.1)))
+        t.start()
+        time.sleep(1.5)                                   # agent move under way
+        joy_stream(pub, 0.5, buttons=[LB])                # operator grabs the dead-man
+        t.join(30)
+        assert out["r"]["ok"] is False and "operator" in out["r"]["error"], out
+        r = S.call("move_relative", dz=0.02)
+        assert r["ok"] is False and "gamepad" in r["error"], r   # refused while the pad was just used
+        time.sleep(3.5)
+        assert S.call("move_relative", dz=0.02)["ok"]           # released long enough: agent may move
+    finally:
+        S.call("park")
+        ros.terminate()

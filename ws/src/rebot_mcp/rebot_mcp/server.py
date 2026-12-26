@@ -133,6 +133,7 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
         """Turn on motor torque (the arm holds its current pose). Needed before any motion."""
         if not policy.allow_enable:
             raise Refused("agents may not enable this arm (policy.allow_enable=false); ask the operator")
+        arm.operator_check()
         ok, msg = arm.manager("enable")
         if not ok:
             raise ArmError(msg)
@@ -141,6 +142,7 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
     @tool
     def park() -> dict:
         """Move to the home pose, then turn torque off. Use when finished."""
+        arm.operator_check()
         ok, msg = arm.manager("park")
         if not ok:
             raise ArmError(msg)
