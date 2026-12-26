@@ -1,0 +1,88 @@
+"""Driver configuration (YAML)."""
+
+import os
+from dataclasses import dataclass, field
+
+import yaml
+
+
+@dataclass
+class JointCfg:
+    name: str
+    motor_id: int
+    feedback_id: int
+    model: str
+    kp: float
+    kd: float
+    min: float
+    max: float
+    max_vel: float
+    scale: float = 1.0        # joint = motor * scale (rad/rad, or m/rad for the gripper)
+    offset: float = 0.0       # joint = motor * scale + offset
+    gravity: bool = True
+    max_lead: float = 0.0     # >0: target kept within this of measured (force limit); 0 = off
+    following_check: bool = True
+
+    def to_joint(self, motor):
+        return motor * self.scale + self.offset
+
+    def to_motor(self, joint):
+        return (joint - self.offset) / self.scale
+
+
+@dataclass
+class SafetyCfg:
+    setpoint_timeout_s: float = 0.10
+    feedback_timeout_s: float = 0.05
+    feedback_miss_limit: int = 25
+    following_error_rad: float = 0.25
+    temperature_limit_c: float = 70.0
+    enable_ramp_s: float = 1.0
+    limit_tolerance_rad: float = 0.03
+    home_tolerance_rad: float = 0.10
+    home_speed_rad_s: float = 0.30
+    capture_tolerance_rad: float = 0.05
+    enable_confirm: str = "B601-DM"
+
+
+@dataclass
+class Config:
+    robot: str
+    transport: str
+    port: str
+    rate_hz: float
+    urdf: str
+    joints: list
+    safety: SafetyCfg
+    home: dict
+    payload_mass_kg: float = 0.0
+    payload_com_m: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+
+    @property
+    def names(self):
+        return [j.name for j in self.joints]
+
+
+def load(path):
+    with open(path) as f:
+        raw = yaml.safe_load(f)
+    base = os.path.dirname(os.path.abspath(path))
+    joints = []
+    for j in raw["joints"]:
+        j = dict(j)
+        if "gravity" not in j:
+            j["gravity"] = True
+        if j.get("max_lead", 0) > 0 and "following_check" not in j:
+            j["following_check"] = False   # gripper: blocked by an object is normal
+        j["model"] = str(j["model"])
+        joints.append(JointCfg(**j))
+    safety = SafetyCfg(**(raw.get("safety") or {}))
+    payload = raw.get("payload") or {}
+    urdf = raw.get("urdf", "")
+    if urdf and not os.path.isabs(urdf):
+        urdf = os.path.normpath(os.path.join(base, urdf))
+    home = {j.name: 0.0 for j in joints}
+    home.update(raw.get("home") or {})
+    return Config(raw.get("robot", "arm"), raw.get("transport", "dm_serial"), raw.get("port", ""),
+                  float(raw.get("rate_hz", 250)), urdf, joints, safety, home,
+                  float(payload.get("mass_kg", 0.0)), list(payload.get("com_m", [0, 0, 0])))

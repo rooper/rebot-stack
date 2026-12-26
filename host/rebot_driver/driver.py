@@ -1,0 +1,527 @@
+"""Real-time arm driver: MIT impedance control with gravity feedforward and a safety state machine.
+
+Modes
+  IDLE      motors disabled (limp), feedback polled every cycle
+  ENABLING  motors enabled, stiffness ramps 0 -> full while holding the measured pose
+  ACTIVE    tracking setpoints (stream or direct goal); no fresh setpoint -> decelerate and HOLD
+  HOMING    moving to the home pose (park = home then disable)
+  FAULT     holding the pose measured at the fault; needs clear()
+
+Safety invariants
+  * Nothing ever disables torque except disable() (at home, or forced) and park().
+  * Setpoint loss, faults, following errors and bad setpoints all HOLD, never go limp.
+  * Targets are always clamped to joint limits and rate/acceleration limited.
+  * A setpoint stream is only accepted if it starts at the arm's current target.
+  * Motor-side comm loss (motor's own 200 ms CAN timeout) is the one case the
+    driver cannot prevent; it is detected and reported loudly.
+"""
+
+import enum
+import json
+import math
+import os
+import threading
+import time
+from collections import deque
+
+from .backends import DAMIAO_STATUS
+
+
+class Mode(enum.IntEnum):
+    IDLE = 0
+    ENABLING = 1
+    ACTIVE = 2
+    HOMING = 3
+    FAULT = 4
+
+
+class DriverError(Exception):
+    """Refused command; message is meant for the operator/agent."""
+
+
+class Driver:
+    def __init__(self, cfg, backend, gravity=None, log_dir=None, clock=time.monotonic):
+        self.cfg = cfg
+        self.backend = backend
+        self.gravity = gravity
+        self.clock = clock
+        self.n = len(cfg.joints)
+        self.dt = 1.0 / cfg.rate_hz
+        self.grav_idx = [i for i, j in enumerate(cfg.joints) if j.gravity]
+        self.lock = threading.RLock()
+        self.mode = Mode.IDLE
+        self.message = "idle (torque off)"
+        self.fault = ""
+        self.meas = [0.0] * self.n      # joint units
+        self.meas_vel = [0.0] * self.n
+        self.effort = [0.0] * self.n
+        self.readings = []
+        self.target = [0.0] * self.n    # rate-limited command (joint units)
+        self.tvel = [0.0] * self.n
+        self.hold = [0.0] * self.n      # goal when no setpoint
+        self.gain = 0.0                 # stiffness scale (ramp)
+        self.enable_t0 = 0.0
+        self.enabled = False
+        self.have_feedback = False
+        self.last_seq = [None] * self.n
+        self.miss = [0] * self.n
+        self.comm_ok = False
+        self.comm_msg = "waiting for motors"
+        # setpoints
+        self.sp = None                  # (pos list, vel list or None, time)
+        self.captured = False
+        self.stream_error = ""
+        self.direct_goal = None         # (pos list, speed scale) from move_joints()
+        self.park_after_home = False
+        self.home_speed = cfg.safety.home_speed_rad_s
+        self.max_acc = [getattr(j, "max_acc", 0) or 4.0 * j.max_vel for j in cfg.joints]
+        # stats
+        self.cycles = 0
+        self.overruns = 0
+        self.cycle_ms = deque(maxlen=500)
+        self.events = deque(maxlen=200)
+        self.log_path = None
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
+            self.log_path = os.path.join(log_dir, time.strftime("driver-%Y%m%d-%H%M%S.jsonl"))
+        self.running = False
+        self.thread = None
+        self.state_listeners = []
+        self.event("start", robot=cfg.robot, backend=type(backend).__name__)
+
+    # ------------------------------------------------------------------ logging
+    def event(self, kind, **kw):
+        e = {"t": time.time(), "event": kind, **kw}
+        self.events.append(e)
+        if self.log_path:
+            with open(self.log_path, "a") as f:
+                f.write(json.dumps(e) + "\n")
+
+    # ------------------------------------------------------------------ loop
+    def start(self):
+        self.running = True
+        self.thread = threading.Thread(target=self._run, name="rebot-driver", daemon=True)
+        self.thread.start()
+
+    def stop_loop(self):
+        self.running = False
+        if self.thread:
+            self.thread.join(2.0)
+
+    def _run(self):
+        t_next = self.clock()
+        while self.running:
+            t0 = self.clock()
+            try:
+                self.step()
+            except Exception as e:  # never die silently with torque on
+                with self.lock:
+                    self._to_fault(f"driver exception: {type(e).__name__}: {e}")
+            el = self.clock() - t0
+            self.cycle_ms.append(el * 1000)
+            t_next += self.dt
+            slack = t_next - self.clock()
+            if slack < -5 * self.dt:  # badly late: resync instead of bursting
+                self.overruns += 1
+                t_next = self.clock()
+            elif slack > 0:
+                time.sleep(slack)
+
+    def wait_cycles(self, k=2):
+        c = self.cycles
+        t0 = time.monotonic()
+        while self.cycles < c + k and time.monotonic() - t0 < 2.0:
+            time.sleep(self.dt / 2)
+
+    def step(self):
+        with self.lock:
+            self._read()
+            self._update()
+            self._send()
+            self.cycles += 1
+        for cb in list(self.state_listeners):
+            try:
+                cb()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ read / health
+    def _read(self):
+        rd = self.backend.read()
+        self.readings = rd
+        s = self.cfg.safety
+        problems = []
+        for i, (j, r) in enumerate(zip(self.cfg.joints, rd)):
+            fresh = r.seq != self.last_seq[i] and r.age_s < s.feedback_timeout_s
+            self.last_seq[i] = r.seq
+            if r.status < 0:
+                self.miss[i] = s.feedback_miss_limit + 1
+            elif fresh:
+                self.miss[i] = 0
+            else:
+                self.miss[i] += 1
+            if r.status >= 0:
+                self.meas[i] = j.to_joint(r.pos)
+                self.meas_vel[i] = r.vel * j.scale
+                self.effort[i] = r.torque / j.scale
+            if self.miss[i] > s.feedback_miss_limit:
+                problems.append(f"{j.name} (motor {j.motor_id}) not replying")
+            elif r.status >= 8:
+                problems.append(f"{j.name} motor fault: {DAMIAO_STATUS.get(r.status, r.status)}")
+            elif max(r.t_mos, r.t_rotor) > s.temperature_limit_c:
+                problems.append(f"{j.name} temperature {max(r.t_mos, r.t_rotor):.0f} C > {s.temperature_limit_c:.0f} C")
+            elif self.enabled and self.mode != Mode.IDLE and r.status == 0 and self.cycles > 0 \
+                    and self.clock() - self.enable_t0 > 0.1:
+                problems.append(f"{j.name} motor disabled itself (CAN timeout or fault)")
+        was_ok = self.comm_ok
+        self.comm_ok = not problems
+        self.comm_msg = "; ".join(problems) if problems else "all motors replying"
+        if all(r.status >= 0 for r in rd):
+            self.have_feedback = True
+        if problems and self.mode not in (Mode.IDLE, Mode.FAULT):
+            self._to_fault(self.comm_msg)
+        if problems and was_ok:
+            self.event("comm", message=self.comm_msg)
+
+    # ------------------------------------------------------------------ state machine
+    def _update(self):
+        now = self.clock()
+        s = self.cfg.safety
+        if self.mode == Mode.IDLE:
+            self.target = list(self.meas)
+            self.tvel = [0.0] * self.n
+            self.hold = list(self.meas)
+            return
+        if self.mode == Mode.ENABLING:
+            self.gain = min(1.0, (now - self.enable_t0) / max(s.enable_ramp_s, 1e-6))
+            if self.gain >= 1.0:
+                self.mode = Mode.ACTIVE
+                self.message = "active: holding"
+                self.event("active")
+            return
+        self.gain = 1.0
+        goal, vff, vmax_scale = list(self.hold), [0.0] * self.n, 1.0
+        if self.mode == Mode.ACTIVE:
+            sp = self.sp
+            fresh = sp is not None and now - sp[2] < s.setpoint_timeout_s
+            if fresh and self.captured:
+                goal = list(sp[0])
+                vff = list(sp[1]) if sp[1] else [0.0] * self.n
+                self.hold = list(self.target)
+            elif self.captured and not fresh:
+                self.captured = False
+                self.hold = list(self.target)
+                goal = list(self.hold)
+                self.message = "active: holding (setpoint stream stopped)"
+                self.event("stream_lost")
+            elif self.direct_goal is not None:
+                goal, vmax_scale = list(self.direct_goal[0]), self.direct_goal[1]
+                if self._reached(goal):
+                    self.hold = list(goal)
+                    self.direct_goal = None
+                    self.message = "active: holding (move complete)"
+        elif self.mode == Mode.HOMING:
+            goal = [self.cfg.home.get(j.name, self.meas[i]) if j.gravity else self.target[i]
+                    for i, j in enumerate(self.cfg.joints)]
+            vmax_scale = None
+            if self._reached(goal, tol=0.01):
+                self.hold = list(goal)
+                if self.park_after_home:
+                    self._disable("parked at home")
+                    return
+                self.mode = Mode.ACTIVE
+                self.message = "active: holding at home"
+                self.event("homed")
+        elif self.mode == Mode.FAULT:
+            goal = list(self.hold)
+        self._track(goal, vff, vmax_scale)
+        # following error (jam / collision): hold where we are, loudly
+        if self.mode in (Mode.ACTIVE, Mode.HOMING):
+            for i, j in enumerate(self.cfg.joints):
+                if j.following_check and abs(self.target[i] - self.meas[i]) > s.following_error_rad:
+                    self._to_fault(f"{j.name} following error {abs(self.target[i] - self.meas[i]):.3f} rad "
+                                   f"(limit {s.following_error_rad}); collision or jam?")
+                    break
+
+    def _reached(self, goal, tol=0.005):
+        return all(abs(g - t) < tol for g, t in zip(goal, self.target)) and all(abs(v) < 0.02 for v in self.tvel)
+
+    def _track(self, goal, vff, vmax_scale):
+        """Per-joint velocity/acceleration-limited tracker with stopping-distance guarantee."""
+        dt = self.dt
+        for i, j in enumerate(self.cfg.joints):
+            vmax = j.max_vel
+            if vmax_scale is None:  # homing speed (rad/s), gripper keeps its own
+                vmax = min(vmax, self.home_speed) if j.gravity else vmax
+            elif vmax_scale:
+                vmax = vmax * min(1.0, max(0.05, vmax_scale))
+            amax = self.max_acc[i]
+            g = min(max(goal[i], j.min), j.max)
+            err = g - self.target[i]
+            k = 12.0
+            vdes = vff[i] + math.copysign(min(k * abs(err), math.sqrt(2 * amax * abs(err))), err)
+            vdes = min(max(vdes, -vmax), vmax)
+            dv = min(max(vdes - self.tvel[i], -amax * dt), amax * dt)
+            self.tvel[i] += dv
+            nt = self.target[i] + self.tvel[i] * dt
+            if j.max_lead > 0:  # force limit: never lead the measured position by more than max_lead
+                lim = min(max(nt, self.meas[i] - j.max_lead), self.meas[i] + j.max_lead)
+                if lim != nt:
+                    nt, self.tvel[i] = lim, 0.0   # blocked: no velocity push either
+            clamped = min(max(nt, j.min), j.max)
+            if clamped != nt:
+                self.tvel[i] = 0.0
+            self.target[i] = clamped
+
+    def _to_fault(self, why):
+        if self.mode == Mode.FAULT and self.fault:
+            return
+        prev = self.mode
+        self.fault = why
+        self.captured = False
+        self.direct_goal = None
+        self.park_after_home = False
+        self.sp = None
+        if self.enabled:
+            self.mode = Mode.FAULT
+            self.hold = list(self.meas)
+            self.target = list(self.meas)
+            self.tvel = [0.0] * self.n
+            self.message = f"FAULT (holding): {why}"
+        else:
+            self.mode = Mode.IDLE
+            self.message = f"FAULT: {why}"
+        self.event("fault", reason=why, prev=prev.name)
+
+    # ------------------------------------------------------------------ send
+    def _send(self):
+        if not self.enabled:
+            self.backend.request_feedback()
+            return
+        tau_g = [0.0] * self.n
+        if self.gravity is not None and self.grav_idx:
+            g = self.gravity([self.meas[i] for i in self.grav_idx])
+            for k, i in enumerate(self.grav_idx):
+                tau_g[i] = g[k]
+        for i, j in enumerate(self.cfg.joints):
+            tau_m = tau_g[i] * j.scale
+            lim = 9.0 if j.model.startswith("4310") else 25.0
+            tau_m = min(max(tau_m, -lim), lim)
+            self.backend.send_mit(i, j.to_motor(self.target[i]), self.tvel[i] / j.scale,
+                                  j.kp * self.gain, j.kd, tau_m)
+
+    # ------------------------------------------------------------------ commands
+    def enable(self, confirm=""):
+        s = self.cfg.safety
+        with self.lock:
+            if confirm != s.enable_confirm:
+                raise DriverError(f"enable needs confirm='{s.enable_confirm}'")
+            if self.mode != Mode.IDLE:
+                raise DriverError(f"already enabled (mode {self.mode.name})")
+            if not self.have_feedback or not self.comm_ok:
+                raise DriverError(f"motors not ready: {self.comm_msg}. Is 24 V power on?")
+            for i, j in enumerate(self.cfg.joints):
+                tol = s.limit_tolerance_rad if j.gravity else 0.01
+                if not (j.min - tol <= self.meas[i] <= j.max + tol):
+                    raise DriverError(f"{j.name} at {self.meas[i]:.3f} is outside its limits "
+                                      f"[{j.min}, {j.max}]; move it by hand first")
+        # mode switch and enable outside the hot loop lock would race the loop; do it under lock
+        with self.lock:
+            for i, j in enumerate(self.cfg.joints):
+                try:
+                    self.backend.ensure_mit(i)
+                except Exception as e:
+                    raise DriverError(f"{j.name}: could not switch to MIT mode: {e}") from e
+            self.target = [min(max(m, j.min), j.max) for m, j in zip(self.meas, self.cfg.joints)]
+            self.hold = list(self.target)
+            self.tvel = [0.0] * self.n
+            self.gain = 0.0
+            self.fault = ""
+            self.captured = False
+            self.sp = None
+            self.stream_error = ""
+            self.direct_goal = None
+            self.enable_t0 = self.clock()
+            for i in range(self.n):
+                self.backend.enable(i)
+            self.enabled = True
+            self.mode = Mode.ENABLING
+            self.message = "enabling: stiffness ramping"
+            self.event("enable")
+
+    def _disable(self, why):
+        for i in range(self.n):
+            try:
+                self.backend.disable(i)
+            except Exception:
+                pass
+        self.enabled = False
+        self.mode = Mode.IDLE
+        self.gain = 0.0
+        self.captured = False
+        self.park_after_home = False
+        self.direct_goal = None
+        self.message = f"idle (torque off): {why}"
+        self.event("disable", reason=why)
+
+    def at_home(self):
+        tol = self.cfg.safety.home_tolerance_rad
+        return all(abs(self.meas[i] - self.cfg.home.get(j.name, 0.0)) <= tol
+                   for i, j in enumerate(self.cfg.joints) if j.gravity)
+
+    def disable(self, force=False):
+        with self.lock:
+            if self.mode == Mode.IDLE:
+                return "already idle"
+            if not force and not self.at_home():
+                far = [f"{j.name} {self.meas[i]:+.2f}" for i, j in enumerate(self.cfg.joints)
+                       if j.gravity and abs(self.meas[i] - self.cfg.home.get(j.name, 0)) > self.cfg.safety.home_tolerance_rad]
+                raise DriverError("arm is not at home, it would fall if torque is cut ("
+                                  + ", ".join(far) + "). Use park (home, then disable) or force=true "
+                                  "while supporting the arm.")
+            self._disable("forced" if force else "at home")
+            return "disabled"
+
+    def home(self, park=False):
+        with self.lock:
+            if self.mode == Mode.IDLE:
+                if park:
+                    return "already idle"
+                raise DriverError("not enabled")
+            if self.mode == Mode.FAULT:
+                raise DriverError(f"in fault: {self.fault}. clear() first")
+            if self.mode == Mode.ENABLING:
+                raise DriverError("still enabling; try again in a second")
+            self.captured = False
+            self.direct_goal = None
+            self.mode = Mode.HOMING
+            self.park_after_home = park
+            self.message = "parking: moving home, then torque off" if park else "homing"
+            self.event("park" if park else "home")
+            return self.message
+
+    def hold_here(self):
+        with self.lock:
+            if self.mode in (Mode.ACTIVE, Mode.HOMING):
+                self.captured = False
+                self.direct_goal = None
+                self.park_after_home = False
+                self.mode = Mode.ACTIVE
+                self.hold = list(self.target)  # tracker decelerates to a stop near here
+                self.message = "active: holding (stop requested)"
+                self.event("hold")
+            return self.message
+
+    def clear(self):
+        with self.lock:
+            if self.mode != Mode.FAULT and not self.fault:
+                return "no fault"
+            if not self.comm_ok:
+                raise DriverError(f"cannot clear: {self.comm_msg}")
+            self.fault = ""
+            if self.enabled:
+                self.mode = Mode.ACTIVE
+                self.hold = list(self.meas)
+                self.target = list(self.meas)
+                self.tvel = [0.0] * self.n
+                self.message = "active: holding (fault cleared)"
+            else:
+                self.message = "idle (torque off)"
+            self.event("clear")
+            return self.message
+
+    def move_joints(self, positions, speed=0.5):
+        """Direct goal (dict name->pos, or list). Smooth, limited; for simple clients without ROS."""
+        with self.lock:
+            if self.mode != Mode.ACTIVE:
+                raise DriverError(f"not active (mode {self.mode.name}): {self.message}")
+            if self.captured:
+                raise DriverError("a setpoint stream (ROS controller) is in control; stop it first")
+            goal = list(self.hold)
+            if isinstance(positions, dict):
+                unknown = set(positions) - set(self.cfg.names)
+                if unknown:
+                    raise DriverError(f"unknown joints {sorted(unknown)}")
+                for i, nm in enumerate(self.cfg.names):
+                    if nm in positions:
+                        goal[i] = float(positions[nm])
+            else:
+                if len(positions) != self.n:
+                    raise DriverError(f"need {self.n} positions")
+                goal = [float(x) for x in positions]
+            for i, j in enumerate(self.cfg.joints):
+                if not (j.min <= goal[i] <= j.max):
+                    raise DriverError(f"{j.name} goal {goal[i]:.3f} outside limits [{j.min}, {j.max}]")
+            self.direct_goal = (goal, float(speed))
+            self.message = "active: moving (direct goal)"
+            self.event("move_joints", goal=goal, speed=speed)
+            return "moving"
+
+    def set_payload(self, mass, com=(0, 0, 0)):
+        if self.gravity is None:
+            raise DriverError("no gravity model")
+        with self.lock:
+            self.gravity.set_payload(float(mass), com)
+            self.event("payload", mass=mass, com=list(com))
+
+    def setpoint(self, pos, vel=None):
+        """Streamed setpoint (joint units). Called by the UDP server at the client's rate."""
+        now = self.clock()
+        with self.lock:
+            if len(pos) != self.n or (vel is not None and len(vel) != self.n):
+                self.stream_error = f"setpoint has {len(pos)} joints, expected {self.n}"
+                return
+            if any(not math.isfinite(x) for x in pos) or (vel and any(not math.isfinite(x) for x in vel)):
+                self._to_fault("non-finite setpoint received")
+                return
+            if self.mode != Mode.ACTIVE:
+                self.sp = None
+                return
+            if not self.captured:
+                ref = self.target
+                worst = max(range(self.n), key=lambda i: abs(pos[i] - ref[i]))
+                d = abs(pos[worst] - ref[worst])
+                if d > self.cfg.safety.capture_tolerance_rad:
+                    msg = (f"setpoint stream starts {d:.3f} from the arm at {self.cfg.joints[worst].name}; "
+                           f"refusing it (restart the controller so it starts from the current pose)")
+                    if msg.split(";")[0][:40] != self.stream_error[:40]:
+                        self.event("stream_refused", joint=self.cfg.joints[worst].name, dist=d)
+                    self.stream_error = msg
+                    self.sp = (list(pos), list(vel) if vel else None, now)
+                    return
+                self.captured = True
+                self.direct_goal = None
+                self.stream_error = ""
+                self.message = "active: following setpoint stream"
+                self.event("stream_captured")
+            self.sp = (list(pos), list(vel) if vel else None, now)
+
+    # ------------------------------------------------------------------ status
+    def status(self):
+        with self.lock:
+            cm = sorted(self.cycle_ms)
+            joints = []
+            for i, j in enumerate(self.cfg.joints):
+                r = self.readings[i] if i < len(self.readings) else None
+                joints.append({
+                    "name": j.name, "pos": round(self.meas[i], 5), "vel": round(self.meas_vel[i], 4),
+                    "effort": round(self.effort[i], 3), "target": round(self.target[i], 5),
+                    "min": j.min, "max": j.max,
+                    "status": DAMIAO_STATUS.get(r.status, r.status) if r and r.status >= 0 else "no reply",
+                    "temp_c": max(r.t_mos, r.t_rotor) if r and r.status >= 0 else None,
+                    "missed": self.miss[i]})
+            return {
+                "robot": self.cfg.robot, "mode": self.mode.name, "message": self.message,
+                "fault": self.fault, "enabled": self.enabled, "comm_ok": self.comm_ok,
+                "comm": self.comm_msg, "stream_captured": self.captured, "stream_error": self.stream_error,
+                "at_home": self.at_home(), "joints": joints,
+                "loop": {"rate_hz": self.cfg.rate_hz, "cycles": self.cycles, "overruns": self.overruns,
+                         "cycle_ms_p50": round(cm[len(cm) // 2], 3) if cm else None,
+                         "cycle_ms_p99": round(cm[int(len(cm) * 0.99)], 3) if cm else None},
+            }
+
+    def info(self):
+        return {"robot": self.cfg.robot, "joints": [
+            {"name": j.name, "min": j.min, "max": j.max, "max_vel": j.max_vel} for j in self.cfg.joints],
+            "home": self.cfg.home, "rate_hz": self.cfg.rate_hz,
+            "enable_confirm": self.cfg.safety.enable_confirm}

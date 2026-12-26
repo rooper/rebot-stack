@@ -1,0 +1,37 @@
+# reBot Arm B601-DM, Damiao motors via the Damiao USB-CAN serial bridge.
+robot: reBot-B601-DM
+transport: dm_serial
+port: /dev/cu.usbmodem00000000050C1   # override with --port
+rate_hz: 250
+urdf: ../urdf/ReBot_Arm_DM.urdf          # relative to this file; used for gravity compensation
+
+safety:
+  setpoint_timeout_s: 0.10     # no fresh setpoint -> HOLD (never limp)
+  feedback_timeout_s: 0.05     # motor reply older than this counts as missed
+  feedback_miss_limit: 25      # consecutive missed cycles (100 ms) -> COMM fault
+  following_error_rad: 0.25    # |command - measured| beyond this -> FAULT_HOLD (jam/collision)
+  temperature_limit_c: 70.0
+  enable_ramp_s: 1.0           # stiffness ramps 0 -> full on enable
+  limit_tolerance_rad: 0.03    # measured position may exceed limits by this before refusing enable
+  home_tolerance_rad: 0.10     # disable without force only this close to home
+  home_speed_rad_s: 0.30       # safe-home move speed
+  enable_confirm: B601-DM      # typed confirmation required to enable
+
+payload:                       # added to the gravity model at end_link (experiments)
+  mass_kg: 0.0
+  com_m: [0.0, 0.0, 0.0]
+
+# gains from Seeed reBotArm_control_py rebotarm_dm.yaml (MIT hold gains); kd capped at 5 by the protocol
+joints:
+  - {name: joint1, motor_id: 0x01, feedback_id: 0x11, model: 4340P, kp: 120.0, kd: 5.0, min: -2.75, max: 2.75, max_vel: 1.5}
+  - {name: joint2, motor_id: 0x02, feedback_id: 0x12, model: 4340P, kp: 120.0, kd: 5.0, min: -3.09, max: 0.0, max_vel: 1.5}
+  - {name: joint3, motor_id: 0x03, feedback_id: 0x13, model: 4340P, kp: 120.0, kd: 5.0, min: -3.09, max: 0.0, max_vel: 1.5}
+  - {name: joint4, motor_id: 0x04, feedback_id: 0x14, model: "4310", kp: 18.0, kd: 2.0, min: -1.82, max: 1.52, max_vel: 2.0}
+  - {name: joint5, motor_id: 0x05, feedback_id: 0x15, model: "4310", kp: 18.0, kd: 2.0, min: -1.52, max: 1.52, max_vel: 2.0}
+  - {name: joint6, motor_id: 0x06, feedback_id: 0x16, model: "4310", kp: 18.0, kd: 2.0, min: -3.09, max: 3.09, max_vel: 2.0}
+  # Gripper: URDF finger_left travel 0..0.05 m <-> motor 0..-5 rad (closed at zero).
+  # Low stiffness + max_lead bound the squeeze force (kp * max_lead / scale).
+  - {name: finger_left, motor_id: 0x07, feedback_id: 0x17, model: "4310", kp: 8.0, kd: 1.0, min: 0.0, max: 0.045,
+     max_vel: 0.05, scale: -0.01, gravity: false, max_lead: 0.004}
+
+home: {joint1: 0.0, joint2: 0.0, joint3: 0.0, joint4: 0.0, joint5: 0.0, joint6: 0.0}

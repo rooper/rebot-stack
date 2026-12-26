@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+host/logs/
+docker/build.log
+ws/build/
+ws/install/
+ws/log/
+vendor/
+.pytest_cache/
