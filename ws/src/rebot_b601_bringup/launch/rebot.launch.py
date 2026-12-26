@@ -66,7 +66,7 @@ def launch_setup(context):
         Node(package="rebot_b601_bringup", executable="manager", respawn=True, respawn_delay=1.0,
              parameters=[{"hardware": hardware, "driver_url": f"http://{driver_host}:7700"}], output="screen"),
         Node(package="rebot_b601_bringup", executable="joy_teleop", respawn=True, respawn_delay=1.0,
-             output="screen"),
+             parameters=[{"table_z": float(lc("table_z"))}], output="screen"),
     ]
     if lc("web") == "true":
         nodes += [
@@ -78,7 +78,7 @@ def launch_setup(context):
     if lc("mcp") == "true":
         nodes.append(TimerAction(period=3.0, actions=[
             Node(package="rebot_mcp", executable="rebot_mcp", output="screen", respawn=True, respawn_delay=2.0,
-                 parameters=[{"hardware": hardware, "port": 8081,
+                 parameters=[{"hardware": hardware, "port": 8081, "floor_z": float(lc("table_z")),
                                          "audit_log": os.path.join(lc("audit_dir"), "mcp_audit.jsonl")}])]))
     if lc("rviz") == "true":
         nodes.append(Node(package="rviz2", executable="rviz2", output="log",
@@ -96,6 +96,9 @@ def generate_launch_description():
         DeclareLaunchArgument("rviz", default_value="false"),
         DeclareLaunchArgument("web", default_value="true"),
         DeclareLaunchArgument("mcp", default_value="true"),
+        DeclareLaunchArgument("table_z", default_value=os.environ.get("REBOT_TABLE_Z", "0.0"),
+                              description="table surface height in base_link (m); the planner's floor and "
+                                          "the gamepad table stop use it"),
         DeclareLaunchArgument("audit_dir", default_value=os.path.expanduser("~/.ros")),
         OpaqueFunction(function=launch_setup),
     ])

@@ -66,6 +66,9 @@ class MotorbridgeBackend:
     def disable(self, i):
         self.motors[i].disable()
 
+    def clear_error(self, i):
+        self.motors[i].clear_error()
+
     def send_mit(self, i, pos, vel, kp, kd, tau):
         self.motors[i].send_mit(pos, vel, kp, kd, tau)
 
@@ -130,6 +133,9 @@ class SimBackend:
         self.block = {}      # test hook: i -> position the joint is jammed at
         self.mute = set()    # test hook: motors that stop replying (and stop receiving)
         self.drop_enable = {}  # test hook: motor index -> number of enable frames to lose
+        self.extra_load = {}   # test hook: motor index -> torque (Nm) the gravity model does not know about
+        self.drop_disable = {}  # test hook: motor index -> number of disable frames to lose
+        self.latched = set()    # motors reporting 13 (lost communication) until clear_error
         self.max_abs_vel = [0.0] * self.n
         self.running = True
         self.thread = threading.Thread(target=self._physics, daemon=True)
@@ -152,7 +158,7 @@ class SimBackend:
                         t = kp * (p - self.pos[i]) + kd * (v - self.vel[i]) + tff
                         t = max(-self.tmax[i], min(self.tmax[i], t))
                     self.tau[i] = t
-                    acc = (t - g[i] - 0.5 * self.vel[i]) / self.inertia[i]
+                    acc = (t - g[i] - self.extra_load.get(i, 0.0) - 0.5 * self.vel[i]) / self.inertia[i]
                     self.vel[i] = max(-30.0, min(30.0, self.vel[i] + acc * dt))
                     self.pos[i] += self.vel[i] * dt
                     if i in self.block:
@@ -181,7 +187,8 @@ class SimBackend:
     def read(self):
         now = time.monotonic()
         with self.lock:
-            return [MotorReading(self.pos[i], self.vel[i], self.tau[i], 1 if self.enabled[i] else 0, 0,
+            return [MotorReading(self.pos[i], self.vel[i], self.tau[i],
+                                 13 if i in self.latched else (1 if self.enabled[i] else 0), 0,
                                  30.0, 28.0, now - self.stamp[i], self.seq[i]) for i in range(self.n)]
 
     def ensure_mit(self, i):
@@ -200,7 +207,15 @@ class SimBackend:
 
     def disable(self, i):
         with self.lock:
+            if self.drop_disable.get(i, 0) > 0:
+                self.drop_disable[i] -= 1
+                return
             self.enabled[i] = False
+            self._reply(i)
+
+    def clear_error(self, i):
+        with self.lock:
+            self.latched.discard(i)
             self._reply(i)
 
     def send_mit(self, i, pos, vel, kp, kd, tau):

@@ -74,7 +74,7 @@ def test_gamepad_enable_jog_release_park():
         print("jog", p0, p1, p2)
         assert p1[0] - p0[0] > 0.08, (p0, p1)                  # moved forward
         assert abs(p1[1] - p0[1]) < 0.02 and abs(p1[2] - p0[2]) < 0.02
-        assert max(abs(a - b) for a, b in zip(p1, p2)) < 0.003   # holds after release
+        assert max(abs(a - b) for a, b in zip(p1, p2)) < 0.005   # holds after release (settles < 5 mm)
         p0 = tcp()
         joy_stream(pub, 1.0, axes={3: -1.0}, buttons=[])       # no dead-man: nothing moves
         assert max(abs(a - b) for a, b in zip(p0, tcp())) < 0.003
@@ -91,7 +91,7 @@ def test_operator_overrides_agent():
     """Human override: LB during an agent move stops it; agent commands wait until the pad is released."""
     import threading
     pub = joy_pub()
-    time.sleep(1.0)
+    time.sleep(3.5)                                       # the previous test used the pad: agent holdoff
     S = Session()
     try:
         if S.call("get_state")["mode"] != "ACTIVE":

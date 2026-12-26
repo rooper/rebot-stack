@@ -69,6 +69,9 @@ class Driver:
         self.seen_enabled = [False] * self.n   # motor has acked enable since the last enable()
         self.sp_rx_t = 0.0                      # arrival time of the last streamed setpoint
         self.sp_gap_max = 0.0                   # longest gap between setpoints while captured (s)
+        self.integ = [0.0] * self.n             # integral torque (Nm, joint units), see _integrate
+        self.idle_fix_t = [0.0] * self.n        # last disable / clear_error resend while idle
+        self.latched_since = [0.0] * self.n     # when a motor first reported 13 while idle
         self.enable_retry_t = [0.0] * self.n
         self.comm_ok = False
         self.comm_msg = "waiting for motors"
@@ -227,6 +230,19 @@ class Driver:
                 self.meas[i] = j.to_joint(r.pos)
                 self.meas_vel[i] = r.vel * j.scale
                 self.effort[i] = r.torque / j.scale
+            if not self.enabled and r.status in (1, 13) and fresh:
+                # torque is meant to be off. A motor still enabled missed its disable frame; one
+                # reporting 13 timed out after commands stopped (not a hardware fault). Fix both.
+                now = self.clock()
+                if now - self.idle_fix_t[i] > 0.05:
+                    self.idle_fix_t[i] = now
+                    (self.backend.disable if r.status == 1 else self.backend.clear_error)(i)
+                if r.status == 13:
+                    self.latched_since[i] = self.latched_since[i] or now
+                    if now - self.latched_since[i] < 1.0:
+                        continue          # give the clear a moment before calling it a fault
+            else:
+                self.latched_since[i] = 0.0
             if self.miss[i] > s.feedback_miss_limit:
                 problems.append(f"{j.name} (motor {j.motor_id}) not replying")
             elif r.status >= 8:
@@ -372,6 +388,23 @@ class Driver:
                 self.tvel[i] = 0.0
             self.target[i] = clamped
 
+    def _integrate(self):
+        """Slow, bounded integral torque that removes the steady-state error the gravity model leaves
+        (J3 settled 18-30 mrad short on the real arm, ~6 mm at the fingertips). Integrates only while
+        the target is nearly still and the error is small, so it cannot wind up against a jam or push
+        through a collision; the following-error fault is unchanged."""
+        s = self.cfg.safety
+        if not (self.enabled and self.mode in (Mode.ACTIVE, Mode.HOMING) and self.gain >= 1.0):
+            return
+        for i, j in enumerate(self.cfg.joints):
+            if not j.gravity or s.integral_time_s <= 0:
+                continue
+            err = self.target[i] - self.meas[i]
+            if abs(self.tvel[i]) > 0.05 or abs(err) > 0.1 or abs(err) < s.integral_deadband_rad:
+                continue      # moving, jammed, or close enough (static friction would make it hunt)
+            imax = s.integral_max_nm_4310 if j.model.startswith("4310") else s.integral_max_nm_4340
+            self.integ[i] = min(max(self.integ[i] + j.kp / s.integral_time_s * err * self.dt, -imax), imax)
+
     def _to_fault(self, why):
         if self.mode == Mode.FAULT and self.fault:
             return
@@ -402,8 +435,9 @@ class Driver:
             g = self.gravity([self.meas[i] for i in self.grav_idx])
             for k, i in enumerate(self.grav_idx):
                 tau_g[i] = g[k]
+        self._integrate()
         for i, j in enumerate(self.cfg.joints):
-            tau_m = tau_g[i] * j.scale
+            tau_m = (tau_g[i] + self.integ[i]) * j.scale
             lim = 9.0 if j.model.startswith("4310") else 25.0
             tau_m = min(max(tau_m, -lim), lim)
             self.backend.send_mit(i, j.to_motor(self.target[i]), self.tvel[i] / j.scale,
@@ -445,6 +479,7 @@ class Driver:
             self.enable_t0 = self.clock()
             self.seen_enabled = [False] * self.n
             self.enable_retry_t = [self.enable_t0] * self.n
+            self.integ = [0.0] * self.n
             for i in range(self.n):
                 self.backend.enable(i)
             self.enabled = True
@@ -461,6 +496,7 @@ class Driver:
         self.enabled = False
         self.mode = Mode.IDLE
         self.gain = 0.0
+        self.integ = [0.0] * self.n
         self.captured = False
         self.park_after_home = False
         self.direct_goal = None
@@ -617,6 +653,7 @@ class Driver:
                 joints.append({
                     "name": j.name, "pos": round(self.meas_report[i], 5), "pos_raw": round(self.meas[i], 5), "vel": round(self.meas_vel[i], 4),
                     "effort": round(self.effort[i], 3), "target": round(self.target[i], 5),
+                    "i_torque": round(self.integ[i], 3),
                     "min": j.min, "max": j.max,
                     "status": DAMIAO_STATUS.get(r.status, r.status) if r and r.status >= 0 else "no reply",
                     "temp_c": max(r.t_mos, r.t_rotor) if r and r.status >= 0 else None,

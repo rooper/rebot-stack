@@ -395,3 +395,47 @@ def test_home_moves_wrist_before_folding_the_arm(rig):
         time.sleep(0.005)
     assert d.mode == Mode.IDLE, d.message
     assert worst < 0.012, worst
+
+
+def test_integral_removes_steady_state_error(rig):
+    """Unmodelled load (J3 settled 18-30 mrad short on the real arm) is trimmed out while holding."""
+    d, sim = rig
+    active(d)
+    pose(d, joint2=-1.2, joint3=-1.4)
+    j3 = idx(d, "joint3")
+    sim.extra_load[j3] = 3.0                  # 3 Nm the model does not know: 25 mrad at kp 120
+    time.sleep(3.0)
+    err = abs(d.target[j3] - d.meas[j3])
+    assert err < 0.004, (err, d.integ[j3])
+    assert abs(d.integ[j3]) < d.cfg.safety.integral_max_nm_4340
+
+
+def test_integral_does_not_wind_up_against_a_jam(rig):
+    d, sim = rig
+    active(d)
+    pose(d, joint2=-1.2, joint3=-1.4)
+    j3 = idx(d, "joint3")
+    sim.block[j3] = d.meas[j3]                 # jammed
+    d.move_joints({"joint3": -1.6}, 0.3)
+    time.sleep(2.0)
+    assert abs(d.integ[j3]) < 1.0, d.integ[j3]  # large error: no integration
+
+
+def test_lost_disable_frame_is_resent(rig):
+    d, sim = rig
+    active(d)
+    for i in (0, 3):
+        sim.drop_disable[i] = 3
+    d.home(park=True)
+    assert wait(lambda: d.mode == Mode.IDLE, 20), d.message
+    assert wait(lambda: not any(sim.enabled), 1.0), sim.enabled
+
+
+def test_lost_communication_latch_cleared_while_idle(rig):
+    """2026-12-26: after a park every motor reported 13 (lost communication) and enable was refused."""
+    d, sim = rig
+    sim.latched.update(range(d.n))
+    time.sleep(0.3)
+    assert wait(lambda: not sim.latched, 1.0)
+    assert d.comm_ok, d.comm_msg
+    active(d)

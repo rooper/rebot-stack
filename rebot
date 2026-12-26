@@ -3,6 +3,7 @@
 #   ./rebot up [real|sim|mock]   driver (real arm or simulated) + ROS stack + gamepad bridge
 #   ./rebot down                 park the arm, then stop everything
 #   ./rebot status
+#   ./rebot touch-table          measure the table height by touching it (writes site.env)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 RUN="$ROOT/host/logs/run"; mkdir -p "$RUN"
@@ -103,5 +104,7 @@ EOF
     s=$(docker inspect -f '{{.State.Status}}' rebot-ros 2>/dev/null | head -1 || true); echo "stack:   ${s:-stopped}"
     echo "gamepad: $(alive gamepad && tail -1 "$RUN/gamepad.out" || echo stopped)"
     ;;
-  *) echo "usage: $0 up [real|sim|mock] | down | status"; exit 2 ;;
+  touch-table)
+    shift; "$PY" "$ROOT/host/tools/touch_table.py" "$@" ;;
+  *) echo "usage: $0 up [real|sim|mock] | down | status | touch-table"; exit 2 ;;
 esac

@@ -77,6 +77,7 @@ class JoyTeleop(Node):
         self.tf = Buffer()
         self.tf_listener = TransformListener(self.tf, self)
         self.top_down = self.declare_parameter("top_down", True).value
+        self.table_z = self.declare_parameter("table_z", 0.0).value   # table surface in base_link (m)
         self.busy = None          # name of a planned move in progress; jogging waits for it
         self.last_hint = 0.0
         self.create_subscription(ServoStatus, "/servo_node/status", self.on_servo_status, 10,
@@ -254,7 +255,7 @@ class JoyTeleop(Node):
                     return
                 r, t = tr.transform.rotation, tr.transform.translation
                 za = quat_to_zaxis((r.x, r.y, r.z, r.w))
-                (vx, vy, vz), (wx, wy, wz) = top_down_twist(za, t.z - TIP_BELOW_TCP * max(0.0, -za[2]),
+                (vx, vy, vz), (wx, wy, wz) = top_down_twist(za, t.z - self.table_z - TIP_BELOW_TCP * max(0.0, -za[2]),
                                                             lx, ly, rx, ry, self.lin, self.ang, b[RB])
                 m.header.frame_id = self.base
                 m.twist.linear.x, m.twist.linear.y, m.twist.linear.z = vx, vy, vz
