@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# One command for the whole system.
+#   ./rebot up [real|sim|mock]   driver (real arm or simulated) + ROS stack + gamepad bridge
+#   ./rebot down                 park the arm, then stop everything
+#   ./rebot status
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+RUN="$ROOT/host/logs/run"; mkdir -p "$RUN"
+PY="$ROOT/host/.venv/bin/python"
+API=http://127.0.0.1:7700
+
+alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+mode() { curl -s -m 2 "$API/state" | "$PY" -c "import json,sys; print(json.load(sys.stdin)['mode'])" 2>/dev/null || echo NONE; }
+
+start_driver() {
+  if alive driver; then echo "driver already running ($(mode))"; return; fi
+  local other; other=$(lsof -ti tcp:7700 -sTCP:LISTEN 2>/dev/null || true)
+  if [ -n "$other" ]; then
+    echo "a rebot-driver not started by ./rebot is running (pid $other, mode $(mode))."
+    echo "Park it (curl -X POST $API/park), then stop it (kill $other), and run ./rebot up again."
+    exit 1
+  fi
+  local args=(--config "$ROOT/host/config/b601_dm.yaml" --log-dir "$ROOT/host/logs")
+  [ "$1" = sim ] && args+=(--sim)
+  # started directly (no subshell) so the recorded pid is the driver itself
+  PYTHONPATH="$ROOT/host" nohup "$PY" -m rebot_driver "${args[@]}" >"$RUN/driver.out" 2>&1 &
+  echo $! >"$RUN/driver.pid"
+  for _ in $(seq 50); do
+    alive driver || break
+    [ "$(mode)" != NONE ] && { echo "driver ($1): $(mode)"; return; }
+    sleep 0.2
+  done
+  echo "driver failed to start:"; tail -20 "$RUN/driver.out"; exit 1
+}
+
+start_bridge() {
+  alive gamepad && return
+  nohup "$PY" "$ROOT/host/gamepad_bridge.py" >"$RUN/gamepad.out" 2>&1 & echo $! >"$RUN/gamepad.pid"
+}
+
+wait_stack() {
+  cd "$ROOT"
+  for _ in $(seq 90); do
+    "$PY" - <<'PY' 2>/dev/null && return
+import sys; sys.path.insert(0, "tests")
+from mcp_client import Session
+st = Session().call("get_state")
+sys.exit(0 if st.get("joints") and "mode" in st else 1)
+PY
+    sleep 1
+  done
+  echo "stack did not come up; last log lines:"; "$ROOT/stack" logs 30; exit 1
+}
+
+case "${1:-}" in
+  up)
+    HW="${2:-sim}"
+    case "$HW" in
+      real|sim) start_driver "$HW"; "$ROOT/stack" up driver >/dev/null ;;
+      mock) "$ROOT/stack" up mock >/dev/null ;;
+      *) echo "usage: $0 up [real|sim|mock]"; exit 2 ;;
+    esac
+    start_bridge
+    echo "waiting for ROS stack..."; wait_stack
+    cat <<EOF
+ready ($HW)
+  RViz:     http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote
+  MCP:      http://127.0.0.1:8081/mcp     (claude mcp add --transport http rebot http://127.0.0.1:8081/mcp)
+  gamepad:  hold Start 1 s to enable, hold LB to move, hold Back 1 s to park
+EOF
+    ;;
+  down)
+    if alive driver; then
+      m=$(mode)
+      if [ "$m" = ACTIVE ] || [ "$m" = ENABLING ]; then
+        echo "parking..."
+        curl -s -m 30 -X POST "$API/park" >/dev/null || true
+        for _ in $(seq 150); do [ "$(mode)" = IDLE ] && break; sleep 0.2; done
+      fi
+      m=$(mode)
+      if [ "$m" != IDLE ] && [ "$m" != NONE ]; then
+        echo "NOT stopping the driver: arm is $m (torque on, holding)."
+        echo "Clear the fault and park, or support the arm and run:"
+        echo "  curl -X POST $API/disable -d '{\"force\": true}'"
+        exit 1
+      fi
+    fi
+    alive gamepad && kill "$(cat "$RUN/gamepad.pid")" || true
+    "$ROOT/stack" down >/dev/null 2>&1 || true
+    if alive driver; then
+      kill -TERM "$(cat "$RUN/driver.pid")"
+      for _ in $(seq 75); do alive driver || break; sleep 0.2; done
+      if alive driver; then
+        echo "driver (pid $(cat "$RUN/driver.pid")) did not exit within 15 s; it is still running ($(mode))."
+        tail -5 "$RUN/driver.out"; exit 1
+      fi
+    fi
+    rm -f "$RUN"/*.pid
+    echo "down"
+    ;;
+  status)
+    echo "driver:  $(alive driver && mode || echo stopped)"
+    s=$(docker inspect -f '{{.State.Status}}' rebot-ros 2>/dev/null | head -1 || true); echo "stack:   ${s:-stopped}"
+    echo "gamepad: $(alive gamepad && tail -1 "$RUN/gamepad.out" || echo stopped)"
+    ;;
+  *) echo "usage: $0 up [real|sim|mock] | down | status"; exit 2 ;;
+esac

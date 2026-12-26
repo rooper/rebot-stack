@@ -11,6 +11,7 @@ GameController mapping, so Xbox, PlayStation and most other pads share one layou
 
 import argparse
 import os
+import signal
 import sys
 import time
 
@@ -59,8 +60,19 @@ def main():
 
     pygame.init()
     pygame.joystick.init()
+    # SDL replaces SIGINT/SIGTERM handlers with a QUIT event; exit promptly instead, even mid-connect.
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: os._exit(0))
     ros = roslibpy.Ros(host=host, port=int(port))
-    ros.run(timeout=10)
+    while True:                                   # the stack may still be starting
+        try:
+            ros.run(timeout=10)
+            break
+        except Exception as e:
+            print(f"waiting for rosbridge {a.url} ({e})", flush=True)
+            for e in pygame.event.get(pygame.QUIT):
+                return 0
+            time.sleep(1.0)
     pub = roslibpy.Topic(ros, "/joy", "sensor_msgs/msg/Joy", queue_size=1)
     pub.advertise()
     print(f"connected to rosbridge {a.url}", flush=True)
@@ -71,6 +83,10 @@ def main():
         t0 = time.monotonic()
         pygame.event.pump()
         for e in pygame.event.get():
+            if e.type == pygame.QUIT:          # SDL turns SIGTERM/SIGINT into QUIT
+                print("stopping", flush=True)
+                ros.terminate()
+                return 0
             if e.type in (pygame.CONTROLLERDEVICEADDED, pygame.CONTROLLERDEVICEREMOVED, pygame.JOYDEVICEADDED,
                           pygame.JOYDEVICEREMOVED):
                 c = None
@@ -82,7 +98,14 @@ def main():
             print(f"gamepad: {name}", flush=True)
         if not ros.is_connected:
             print("rosbridge disconnected; reconnecting", flush=True)
-            ros.run(timeout=10)
+            try:
+                ros.run(timeout=10)
+                pub.advertise()
+                print(f"reconnected to rosbridge {a.url}", flush=True)
+            except Exception as e:
+                print(f"rosbridge not reachable ({e}); retrying", flush=True)
+                time.sleep(1.0)
+                continue
         axes, buttons = read(c)
         pub.publish(roslibpy.Message({"header": {"frame_id": "gamepad"}, "axes": axes, "buttons": buttons}))
         time.sleep(max(0.0, period - (time.monotonic() - t0)))

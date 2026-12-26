@@ -99,8 +99,17 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
 
     @tool
     def get_state() -> dict:
-        """Arm status: mode (IDLE/ACTIVE/FAULT...), joint angles (rad), tool pose, gripper width, limits."""
+        """Arm status: mode (IDLE/ACTIVE/FAULT...), joint angles (rad), tool pose, gripper width, limits.
+        If `problem` is present, the joint angles and pose are unknown (null) and the arm cannot be used."""
         st = dict(arm.status)
+        now = time.monotonic()
+        problems = []
+        if now - getattr(arm, "status_t", 0.0) > 1.0:
+            problems.append("no status from the arm manager (stack starting or crashed)")
+        elif not st.get("comm_ok", True):
+            problems.append(f"motors not replying: {st.get('comm', '')}. Is the arm's power on?")
+        if now - getattr(arm, "joints_t", 0.0) > 1.0:
+            problems.append("no joint states in the last second")
         out = {"mode": st.get("mode", "UNKNOWN"), "message": st.get("message", ""), "fault": st.get("fault", ""),
                "hardware": hardware,
                "joints": {k: round(v, 4) for k, v in sorted(arm.joints.items()) if k != "finger_right"},
@@ -108,6 +117,11 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
                "limits": {"workspace_m": {"x": policy.x, "y": policy.y, "z": policy.z},
                           "max_speed": policy.max_speed, "gripper_max_width_m": policy.gripper_max_width},
                "named_poses": sorted(NAMED)}
+        if problems:
+            out["problem"] = "; ".join(problems)
+            out["joints"] = None
+            out["gripper_width_m"] = None
+            return out
         try:
             out["tcp"] = pose_dict()
         except ArmError as e:

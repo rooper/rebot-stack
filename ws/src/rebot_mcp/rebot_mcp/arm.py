@@ -66,6 +66,7 @@ class ArmClient(Node):
         self.joints = {}
         self.joints_t = 0.0
         self.status = {}
+        self.joint_vel = {}
         self.create_subscription(JointState, "/joint_states", self._js, 10, callback_group=cb)
         self.create_subscription(String, "/rebot/status", self._st, 10, callback_group=cb)
         self.motion_lock = threading.Lock()
@@ -76,11 +77,14 @@ class ArmClient(Node):
     def _js(self, m):
         for n, p in zip(m.name, m.position):
             self.joints[n] = p
+        for n, v in zip(m.name, m.velocity):
+            self.joint_vel[n] = v
         self.joints_t = time.monotonic()
 
     def _st(self, m):
         try:
             self.status = json.loads(m.data)
+            self.status_t = time.monotonic()
         except ValueError:
             pass
 
@@ -289,7 +293,20 @@ class ArmClient(Node):
         if not _wait(send, 5.0) or not send.result().accepted:
             raise ArmError("gripper goal rejected")
         _wait(send.result().get_result_async(), timeout)
-        time.sleep(0.3)
+        # the controller accepts any end position (a blocked finger is a grasp): wait until the finger
+        # reaches the target or stops moving before reporting
+        t_end, still_since = time.monotonic() + 2.0, None
+        while time.monotonic() < t_end:
+            meas = self.joints.get("finger_left", 0.0)
+            if abs(meas - travel) < 0.0005:
+                break
+            if abs(self.joint_vel.get("finger_left", 0.0)) < 0.001:
+                still_since = still_since or time.monotonic()
+                if time.monotonic() - still_since > 0.2:
+                    break
+            else:
+                still_since = None
+            time.sleep(0.02)
         meas = self.joints.get("finger_left", 0.0)
         blocked = travel < meas - 0.002
         return {"requested_width_m": round(width, 4), "width_m": round(2 * meas, 4),
