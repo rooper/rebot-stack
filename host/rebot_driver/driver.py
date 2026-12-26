@@ -53,6 +53,7 @@ class Driver:
         self.message = "idle (torque off)"
         self.fault = ""
         self.meas = [0.0] * self.n      # joint units
+        self.meas_report = [0.0] * self.n  # meas clamped onto limits when within tolerance (for planners)
         self.meas_vel = [0.0] * self.n
         self.effort = [0.0] * self.n
         self.readings = []
@@ -79,6 +80,9 @@ class Driver:
         self.cycles = 0
         self.overruns = 0
         self.cycle_ms = deque(maxlen=500)
+        self.gap_ms = deque(maxlen=2500)     # time between cycle starts
+        self.gaps_over_20ms = 0
+        self.gap_max_ms = 0.0
         self.events = deque(maxlen=200)
         self.log_path = None
         if log_dir:
@@ -109,9 +113,19 @@ class Driver:
             self.thread.join(2.0)
 
     def _run(self):
+        from .rt import harden_thread
+        self.event("thread", timing=harden_thread())
         t_next = self.clock()
+        t_prev = None
         while self.running:
             t0 = self.clock()
+            if t_prev is not None:
+                g = (t0 - t_prev) * 1000
+                self.gap_ms.append(g)
+                self.gap_max_ms = max(self.gap_max_ms, g)
+                if g > 20:
+                    self.gaps_over_20ms += 1
+            t_prev = t0
             try:
                 self.step()
             except Exception as e:  # never die silently with torque on
@@ -125,7 +139,15 @@ class Driver:
                 self.overruns += 1
                 t_next = self.clock()
             elif slack > 0:
-                time.sleep(slack)
+                if self.enabled and slack > 0.0015:   # sleep, then spin the last ~1.2 ms (macOS wake jitter)
+                    time.sleep(slack - 0.0012)
+                    while self.clock() < t_next:
+                        pass
+                elif self.enabled:
+                    while self.clock() < t_next:
+                        pass
+                else:
+                    time.sleep(slack)
 
     def wait_cycles(self, k=2):
         c = self.cycles
@@ -173,6 +195,10 @@ class Driver:
             elif self.enabled and self.mode != Mode.IDLE and r.status == 0 and self.cycles > 0 \
                     and self.clock() - self.enable_t0 > 0.1:
                 problems.append(f"{j.name} motor disabled itself (CAN timeout or fault)")
+        tol = s.limit_tolerance_rad
+        for i, j in enumerate(self.cfg.joints):
+            m = self.meas[i]
+            self.meas_report[i] = min(max(m, j.min), j.max) if j.min - tol <= m <= j.max + tol else m
         was_ok = self.comm_ok
         self.comm_ok = not problems
         self.comm_msg = "; ".join(problems) if problems else "all motors replying"
@@ -194,6 +220,11 @@ class Driver:
             return
         if self.mode == Mode.ENABLING:
             self.gain = min(1.0, (now - self.enable_t0) / max(s.enable_ramp_s, 1e-6))
+            for i, j in enumerate(self.cfg.joints):
+                if j.gravity and abs(self.meas[i] - self.target[i]) > s.enable_drift_rad:
+                    self._to_fault(f"{j.name} drifted {self.meas[i] - self.target[i]:+.3f} rad while enabling "
+                                   "(gravity model, payload or gains wrong?)")
+                    return
             if self.gain >= 1.0:
                 self.mode = Mode.ACTIVE
                 self.message = "active: holding"
@@ -206,7 +237,8 @@ class Driver:
             fresh = sp is not None and now - sp[2] < s.setpoint_timeout_s
             if fresh and self.captured:
                 goal = list(sp[0])
-                vff = list(sp[1]) if sp[1] else [0.0] * self.n
+                # velocity feed-forward only while setpoints are current; a stalled stream must not extrapolate
+                vff = list(sp[1]) if sp[1] and now - sp[2] < 0.02 else [0.0] * self.n
                 self.hold = list(self.target)
             elif self.captured and not fresh:
                 self.captured = False
@@ -325,13 +357,15 @@ class Driver:
                 if not (j.min - tol <= self.meas[i] <= j.max + tol):
                     raise DriverError(f"{j.name} at {self.meas[i]:.3f} is outside its limits "
                                       f"[{j.min}, {j.max}]; move it by hand first")
-        # mode switch and enable outside the hot loop lock would race the loop; do it under lock
+        # register I/O can take ~100 ms per motor: do it without stalling the control loop
+        for i, j in enumerate(self.cfg.joints):
+            try:
+                self.backend.ensure_mit(i)
+            except Exception as e:
+                raise DriverError(f"{j.name}: could not switch to MIT mode: {e}") from e
         with self.lock:
-            for i, j in enumerate(self.cfg.joints):
-                try:
-                    self.backend.ensure_mit(i)
-                except Exception as e:
-                    raise DriverError(f"{j.name}: could not switch to MIT mode: {e}") from e
+            if self.mode != Mode.IDLE:
+                raise DriverError(f"mode changed during enable ({self.mode.name})")
             self.target = [min(max(m, j.min), j.max) for m, j in zip(self.meas, self.cfg.joints)]
             self.hold = list(self.target)
             self.tvel = [0.0] * self.n
@@ -504,7 +538,7 @@ class Driver:
             for i, j in enumerate(self.cfg.joints):
                 r = self.readings[i] if i < len(self.readings) else None
                 joints.append({
-                    "name": j.name, "pos": round(self.meas[i], 5), "vel": round(self.meas_vel[i], 4),
+                    "name": j.name, "pos": round(self.meas_report[i], 5), "pos_raw": round(self.meas[i], 5), "vel": round(self.meas_vel[i], 4),
                     "effort": round(self.effort[i], 3), "target": round(self.target[i], 5),
                     "min": j.min, "max": j.max,
                     "status": DAMIAO_STATUS.get(r.status, r.status) if r and r.status >= 0 else "no reply",
@@ -517,7 +551,9 @@ class Driver:
                 "at_home": self.at_home(), "joints": joints,
                 "loop": {"rate_hz": self.cfg.rate_hz, "cycles": self.cycles, "overruns": self.overruns,
                          "cycle_ms_p50": round(cm[len(cm) // 2], 3) if cm else None,
-                         "cycle_ms_p99": round(cm[int(len(cm) * 0.99)], 3) if cm else None},
+                         "cycle_ms_p99": round(cm[int(len(cm) * 0.99)], 3) if cm else None,
+                         "gap_ms_p99": round(sorted(self.gap_ms)[int(len(self.gap_ms) * 0.99)], 2) if self.gap_ms else None,
+                         "gap_ms_max": round(self.gap_max_ms, 1), "gaps_over_20ms": self.gaps_over_20ms},
             }
 
     def info(self):

@@ -1,0 +1,6 @@
+<library path="rebot_hardware">
+  <class name="rebot_hardware/RebotUdpSystem" type="rebot_hardware::RebotUdpSystem"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>Streams setpoints to rebot-driver over UDP and reads joint state.</description>
+  </class>
+</library>

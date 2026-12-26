@@ -1,0 +1,12 @@
+# Planning limits. The host driver enforces its own (higher) hard limits: 1.5 rad/s J1-J3, 2.0 rad/s J4-J6.
+default_velocity_scaling_factor: 0.3
+default_acceleration_scaling_factor: 0.3
+joint_limits:
+  joint1: {has_velocity_limits: true, max_velocity: 1.2, has_acceleration_limits: true, max_acceleration: 3.0}
+  joint2: {has_velocity_limits: true, max_velocity: 1.2, has_acceleration_limits: true, max_acceleration: 3.0}
+  joint3: {has_velocity_limits: true, max_velocity: 1.2, has_acceleration_limits: true, max_acceleration: 3.0}
+  joint4: {has_velocity_limits: true, max_velocity: 1.8, has_acceleration_limits: true, max_acceleration: 4.0}
+  joint5: {has_velocity_limits: true, max_velocity: 1.8, has_acceleration_limits: true, max_acceleration: 4.0}
+  joint6: {has_velocity_limits: true, max_velocity: 1.8, has_acceleration_limits: true, max_acceleration: 4.0}
+  finger_left: {has_velocity_limits: true, max_velocity: 0.045, has_acceleration_limits: true, max_acceleration: 0.15}
+  finger_right: {has_velocity_limits: true, max_velocity: 0.045, has_acceleration_limits: true, max_acceleration: 0.15}

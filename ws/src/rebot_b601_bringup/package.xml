@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rebot_b601_bringup</name>
+  <version>0.1.0</version>
+  <description>Launch, arm manager and gamepad teleop for the reBot Arm B601-DM.</description>
+  <maintainer email="noreply@example.com">rebot-stack</maintainer>
+  <license>Apache-2.0</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>trajectory_msgs</exec_depend>
+  <exec_depend>controller_manager_msgs</exec_depend>
+  <exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>rebot_b601_description</exec_depend>
+  <exec_depend>rebot_b601_moveit_config</exec_depend>
+  <exec_depend>rebot_hardware</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

@@ -8,3 +8,4 @@ ws/install/
 ws/log/
 vendor/
 .pytest_cache/
+logs/

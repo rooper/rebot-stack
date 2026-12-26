@@ -90,10 +90,27 @@ def test_enable_ramps_stiffness_and_holds_against_gravity(rig):
     time.sleep(0.3)
     assert 0.05 < d.gain < 0.6
     assert wait(lambda: d.mode == Mode.ACTIVE, 3)
-    pose(d, joint2=-1.2, joint3=-1.4, joint4=0.6)
+    pose(d, joint2=-1.2, joint3=-1.4)     # unfold first: folded, J4 > 0 hits the forearm
+    pose(d, joint4=0.6)
     time.sleep(1.0)
     for n, want in (("joint2", -1.2), ("joint3", -1.4), ("joint4", 0.6)):
         assert abs(d.meas[idx(d, n)] - want) < 0.03, (n, d.meas[idx(d, n)])
+
+
+def test_enable_drift_faults(rig):
+    """If the arm sags during the stiffness ramp (wrong gravity model), the driver faults and holds."""
+    d, _ = rig
+    active(d)
+    pose(d, joint2=-1.0, joint3=-1.6)
+    d.home(park=False)
+    d.disable(force=True)
+    time.sleep(0.05)
+    real = d.gravity
+    d.gravity = lambda q: [-x for x in real(q)]    # sign error: pushes the arm down
+    d.enable(CONFIRM)
+    assert wait(lambda: d.mode == Mode.FAULT, 3)
+    assert "drifted" in d.fault and d.enabled
+    d.gravity = real
 
 
 def test_gravity_feedforward_carries_the_arm(rig):
@@ -121,6 +138,15 @@ def test_motion_respects_velocity_limit(rig):
     j = d.cfg.joints[idx(d, "joint1")]
     assert sim.max_abs_vel[idx(d, "joint1")] < j.max_vel * 1.15
     assert abs(d.meas[idx(d, "joint1")] - 2.0) < 0.02
+
+
+def test_wrist_blocked_by_forearm_when_folded_faults_and_holds(rig):
+    """Real-arm behaviour the simulator models: folded, J4 > 0.01 is blocked by the forearm."""
+    d, _ = rig
+    active(d)
+    d.move_joints({"joint4": 0.6}, 1.0)
+    assert wait(lambda: d.mode == Mode.FAULT, 5)
+    assert "joint4 following error" in d.fault and d.enabled
 
 
 def test_goal_outside_limits_refused(rig):

@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>rebot_b601_moveit_config</name>
+  <version>0.1.0</version>
+  <description>MoveIt 2 and MoveIt Servo configuration for the reBot Arm B601-DM.</description>
+  <maintainer email="noreply@example.com">rebot-stack</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>rebot_b601_description</exec_depend>
+  <exec_depend>moveit_ros_move_group</exec_depend>
+  <exec_depend>moveit_kinematics</exec_depend>
+  <exec_depend>moveit_planners</exec_depend>
+  <exec_depend>moveit_servo</exec_depend>
+  <exec_depend>moveit_configs_utils</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

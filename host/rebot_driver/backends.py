@@ -88,7 +88,7 @@ class SimBackend:
     Disabled or timed-out motors go limp and gravity pulls the joints, like the real arm.
     """
 
-    def __init__(self, joints, gravity_fn=None, init=None, motor_timeout_s=0.2):
+    def __init__(self, joints, gravity_fn=None, init=None, motor_timeout_s=0.2, contacts=()):
         self.joints = joints
         self.gravity_fn = gravity_fn   # joint-space gravity, motor units, from motor positions
         self.n = len(joints)
@@ -115,6 +115,18 @@ class SimBackend:
         if init:
             for i, x in enumerate(init):
                 self.pos[i] = x
+        # self-contact stops: (i, lo, hi, [(k, lo_k, hi_k), ...]) in motor units, active when all conditions hold
+        names = [j.name for j in joints]
+        self.contacts = []
+        for c in contacts:
+            i, j = names.index(c["joint"]), joints[names.index(c["joint"])]
+            lo = j.to_motor(c["min"]) if "min" in c else -math.inf
+            hi = j.to_motor(c["max"]) if "max" in c else math.inf
+            if j.scale < 0:
+                lo, hi = -hi if hi != math.inf else -math.inf, -lo if lo != -math.inf else math.inf
+            cond = [(names.index(k), *sorted((joints[names.index(k)].to_motor(a), joints[names.index(k)].to_motor(b))))
+                    for k, (a, b) in c.get("when", {}).items()]
+            self.contacts.append((i, lo, hi, cond))
         self.block = {}      # test hook: i -> position the joint is jammed at
         self.mute = set()    # test hook: motors that stop replying (and stop receiving)
         self.max_abs_vel = [0.0] * self.n
@@ -146,6 +158,9 @@ class SimBackend:
                         self.pos[i], self.vel[i] = self.block[i], 0.0
                     self.max_abs_vel[i] = max(self.max_abs_vel[i], abs(self.vel[i]))
                     lo, hi = self.stops[i]
+                    for ci, clo, chi, cond in self.contacts:
+                        if ci == i and all(a <= self.pos[k] <= b for k, a, b in cond):
+                            lo, hi = max(lo, clo), min(hi, chi)
                     if self.pos[i] < lo or self.pos[i] > hi:
                         self.pos[i] = min(max(self.pos[i], lo), hi)
                         self.vel[i] = 0.0

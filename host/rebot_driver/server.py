@@ -26,8 +26,11 @@ class UdpServer:
         self.bad = 0
         self.lock = threading.Lock()
         self.running = True
+        self.pending = None
+        self.wake = threading.Event()
         driver.state_listeners.append(self.broadcast)
         threading.Thread(target=self._rx, name="udp-rx", daemon=True).start()
+        threading.Thread(target=self._tx, name="udp-tx", daemon=True).start()
 
     def _rx(self):
         while self.running:
@@ -48,21 +51,36 @@ class UdpServer:
                 self.d.setpoint(pos, vel)
 
     def broadcast(self):
+        """Called from the control loop: only packs a packet; sending happens on the tx thread."""
         d = self.d
         flags = (1 if d.captured else 0) | (2 if d.mode == Mode.FAULT or d.fault else 0) \
             | (4 if d.comm_ok else 0) | (8 if d.enabled else 0)
-        pkt = protocol.pack_state(self.seq, time.time(), int(d.mode), flags, d.meas, d.meas_vel, d.effort)
+        self.pending = protocol.pack_state(self.seq, time.time(), int(d.mode), flags, d.meas_report,
+                                           d.meas_vel, d.effort)
         self.seq += 1
-        now = time.monotonic()
-        with self.lock:
-            for addr, t in list(self.clients.items()):
-                if now - t > 2.0:
-                    del self.clients[addr]
-                    continue
+        self.wake.set()
+
+    def _tx(self):
+        while self.running:
+            if not self.wake.wait(0.5):
+                continue
+            self.wake.clear()
+            pkt = self.pending
+            if pkt is None:
+                continue
+            now = time.monotonic()
+            with self.lock:
+                targets = []
+                for addr, t in list(self.clients.items()):
+                    if now - t > 2.0:
+                        del self.clients[addr]
+                    else:
+                        targets.append(addr)
+            for addr in targets:
                 try:
-                    self.sock.sendto(pkt, addr)
-                except OSError:
-                    pass
+                    self.sock.sendto(pkt, socket.MSG_DONTWAIT, addr)
+                except (BlockingIOError, OSError):
+                    pass   # never block; a slow client just misses a packet
 
     def close(self):
         self.running = False

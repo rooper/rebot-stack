@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<!-- reBot Arm B601-DM with ros2_control.
+     hardware:=mock  simulated joints (mock_components/GenericSystem), no driver needed
+     hardware:=driver rebot_hardware/RebotUdpSystem, talks to rebot-driver on the host (real arm or its simulator) -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="ReBot_Arm_DM">
+  <xacro:arg name="hardware" default="mock"/>
+  <xacro:arg name="driver_host" default="host.docker.internal"/>
+  <xacro:arg name="driver_udp_port" default="7701"/>
+
+  <xacro:include filename="$(find rebot_b601_description)/urdf/ReBot_Arm_DM.urdf"/>
+  <xacro:include filename="$(find rebot_b601_description)/urdf/rebot_b601.ros2_control.xacro"/>
+
+  <!-- Tool centre point between the fingertips; +Z is the approach direction. -->
+  <link name="gripper_tcp"/>
+  <joint name="gripper_tcp_joint" type="fixed">
+    <origin xyz="-0.015 0 0" rpy="0 1.5708 0"/>
+    <parent link="end_link"/>
+    <child link="gripper_tcp"/>
+  </joint>
+
+  <xacro:rebot_b601_ros2_control hardware="$(arg hardware)" driver_host="$(arg driver_host)"
+                                 driver_udp_port="$(arg driver_udp_port)"/>
+</robot>

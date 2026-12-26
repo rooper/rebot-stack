@@ -32,7 +32,7 @@ class JointCfg:
 
 @dataclass
 class SafetyCfg:
-    setpoint_timeout_s: float = 0.10
+    setpoint_timeout_s: float = 0.25
     feedback_timeout_s: float = 0.05
     feedback_miss_limit: int = 25
     following_error_rad: float = 0.25
@@ -42,6 +42,7 @@ class SafetyCfg:
     home_tolerance_rad: float = 0.10
     home_speed_rad_s: float = 0.30
     capture_tolerance_rad: float = 0.05
+    enable_drift_rad: float = 0.10
     enable_confirm: str = "B601-DM"
 
 
@@ -57,6 +58,7 @@ class Config:
     home: dict
     payload_mass_kg: float = 0.0
     payload_com_m: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    sim_contacts: list = field(default_factory=list)
 
     @property
     def names(self):
@@ -85,4 +87,5 @@ def load(path):
     home.update(raw.get("home") or {})
     return Config(raw.get("robot", "arm"), raw.get("transport", "dm_serial"), raw.get("port", ""),
                   float(raw.get("rate_hz", 250)), urdf, joints, safety, home,
-                  float(payload.get("mass_kg", 0.0)), list(payload.get("com_m", [0, 0, 0])))
+                  float(payload.get("mass_kg", 0.0)), list(payload.get("com_m", [0, 0, 0])),
+                  list((raw.get("sim") or {}).get("contacts", [])))

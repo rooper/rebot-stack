@@ -30,7 +30,7 @@ def build(cfg, sim=False, sim_init=None, port=None):
         gidx = [i for i, j in enumerate(cfg.joints) if j.gravity]
         sim_grav = GravityModelForSim(gravity, cfg, gidx) if gravity else None
         init = [j.to_motor(sim_init.get(j.name, 0.0)) for j in cfg.joints] if sim_init else None
-        backend = SimBackend(cfg.joints, sim_grav, init)
+        backend = SimBackend(cfg.joints, sim_grav, init, contacts=cfg.sim_contacts)
     else:
         backend = MotorbridgeBackend(cfg.joints, port or cfg.port, cfg.transport)
     return backend, gravity
@@ -81,6 +81,8 @@ def main(argv=None):
     lock = lock_port("sim" if a.sim else (a.port or cfg.port))
     backend, gravity = build(cfg, a.sim, port=a.port)
     drv = Driver(cfg, backend, gravity, log_dir=a.log_dir)
+    from .rt import harden_process
+    awake = harden_process()
     drv.start()
     udp = UdpServer(drv, a.bind, a.udp_port)
     http = make_http(drv, a.bind, a.http_port)
@@ -131,6 +133,8 @@ def main(argv=None):
         http.shutdown()
         backend.close()
         lock.close()
+        if awake:
+            awake.terminate()
     return 0
 
 
