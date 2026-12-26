@@ -14,7 +14,9 @@ arm_controller:
     command_interfaces: [position, velocity]
     state_interfaces: [position, velocity]
     allow_partial_joints_goal: false
-    allow_nonzero_velocity_at_trajectory_end: false
+    # MoveIt Servo streams short trajectories that end mid-motion. If its stream stops, Servo and then
+    # the driver decelerate to a hold, so this does not let the arm coast.
+    allow_nonzero_velocity_at_trajectory_end: true
     interpolate_from_desired_state: true
     action_monitor_rate: 50.0
     constraints:

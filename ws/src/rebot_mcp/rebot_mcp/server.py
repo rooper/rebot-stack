@@ -244,6 +244,8 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
     @tool
     def remove_object(name: str) -> dict:
         """Remove an obstacle by name."""
+        if name == "floor":
+            raise Refused("the floor is a permanent safety object")
         arm.remove(name)
         return {"ok": True, "objects": arm.objects()}
 
@@ -272,6 +274,7 @@ def main(argv=None):
         for _ in range(60):
             try:
                 arm.add_box("floor", (1.6, 1.6, 0.02), (0.0, 0.0, floor_z - 0.011))
+                arm.allow_contact("floor", ["base_link", "link1"])   # the base stands on it
                 arm.get_logger().info("added floor to the planning scene")
                 return
             except ArmError:

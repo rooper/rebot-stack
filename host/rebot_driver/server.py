@@ -94,6 +94,8 @@ def make_http(driver, host="127.0.0.1", port=7700):
         def log_message(self, *a):
             pass
 
+        protocol_version = "HTTP/1.1"   # keep-alive: Docker Desktop's host proxy drops some new connections
+
         def _send(self, code, obj):
             body = json.dumps(obj).encode()
             self.send_response(code)
@@ -145,7 +147,9 @@ def make_http(driver, host="127.0.0.1", port=7700):
                 return self._send(400, {"error": f"bad request: {e}"})
             self._send(200, {"result": r, "state": d.status()})
 
-    srv = ThreadingHTTPServer((host, port), H)
+    class Srv(ThreadingHTTPServer):
+        request_queue_size = 128
+    srv = Srv((host, port), H)
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, name="http", daemon=True).start()
     return srv

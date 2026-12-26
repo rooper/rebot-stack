@@ -1,0 +1,69 @@
+"""End-to-end gamepad teleop: /joy over rosbridge (as host/gamepad_bridge.py sends it) -> joy_teleop -> Servo."""
+
+import os
+import sys
+import time
+
+import roslibpy
+
+sys.path.insert(0, os.path.dirname(__file__))
+from mcp_client import Session  # noqa: E402
+
+S = Session()
+LB, START, BACK, B = 4, 7, 6, 1
+
+
+def joy_stream(pub, secs, axes=None, buttons=()):
+    ax = [0.0] * 6
+    for k, v in (axes or {}).items():
+        ax[k] = v
+    bt = [0] * 15
+    for b in buttons:
+        bt[b] = 1
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < secs:
+        pub.publish(roslibpy.Message({"header": {"frame_id": "gamepad"}, "axes": ax, "buttons": bt}))
+        time.sleep(0.02)
+
+
+def tcp():
+    return S.call("get_state")["tcp"]["xyz"]
+
+
+def test_gamepad_enable_jog_release_park():
+    ros = roslibpy.Ros(host="127.0.0.1", port=9090)
+    ros.run(timeout=10)
+    pub = roslibpy.Topic(ros, "/joy", "sensor_msgs/msg/Joy")
+    pub.advertise()
+    time.sleep(1.0)
+    try:
+        if S.call("get_state")["mode"] != "IDLE":
+            S.call("park")
+        joy_stream(pub, 1.6, buttons=[START])           # hold Start 1 s -> enable
+        t0 = time.monotonic()
+        while S.call("get_state")["mode"] != "ACTIVE" and time.monotonic() - t0 < 8:
+            joy_stream(pub, 0.3)
+        joy_stream(pub, 1.5)                            # enable finishes (ramp, resync, wrist lift)
+        assert S.call("get_state")["mode"] == "ACTIVE"
+        assert S.call("go_to_named_pose", name="ready", speed=0.5)["ok"]
+        p0 = tcp()
+        joy_stream(pub, 1.5, axes={1: 1.0}, buttons=[LB])      # LB + left stick up -> +X
+        joy_stream(pub, 0.6)                                   # release: stop
+        p1 = tcp()
+        time.sleep(1.0)
+        p2 = tcp()
+        print("jog", p0, p1, p2)
+        assert p1[0] - p0[0] > 0.08, (p0, p1)                  # moved forward
+        assert abs(p1[1] - p0[1]) < 0.02 and abs(p1[2] - p0[2]) < 0.02
+        assert max(abs(a - b) for a, b in zip(p1, p2)) < 0.003   # holds after release
+        p0 = tcp()
+        joy_stream(pub, 1.0, axes={3: -1.0}, buttons=[])       # no dead-man: nothing moves
+        assert max(abs(a - b) for a, b in zip(p0, tcp())) < 0.003
+        joy_stream(pub, 1.6, buttons=[BACK])                   # hold Back 1 s -> park
+        t0 = time.monotonic()
+        while S.call("get_state")["mode"] != "IDLE" and time.monotonic() - t0 < 30:
+            joy_stream(pub, 0.5)
+        assert S.call("get_state")["mode"] == "IDLE"
+    finally:
+        pub.unadvertise()
+        ros.terminate()

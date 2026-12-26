@@ -12,7 +12,8 @@ import rclpy
 from control_msgs.action import FollowJointTrajectory
 from geometry_msgs.msg import Pose, PoseStamped
 from moveit_msgs.action import MoveGroup
-from moveit_msgs.msg import (BoundingVolume, CollisionObject, Constraints, JointConstraint, MoveItErrorCodes,
+from moveit_msgs.msg import (AllowedCollisionEntry, BoundingVolume, CollisionObject, Constraints, JointConstraint,
+                             MoveItErrorCodes,
                              OrientationConstraint, PlanningScene, PlanningSceneComponents, PositionConstraint)
 from moveit_msgs.srv import ApplyPlanningScene, GetPlanningScene, GetPositionIK
 from rclpy.action import ActionClient
@@ -316,6 +317,37 @@ class ArmClient(Node):
         o.primitive_poses = [p]
         o.operation = CollisionObject.ADD
         self.apply([o])
+
+    def allow_contact(self, obj, links):
+        """Let `obj` touch `links` (e.g. the surface the base stands on). Rewrites the full ACM."""
+        if not self.get_scene.wait_for_service(timeout_sec=3.0):
+            raise ArmError("planning scene service not available")
+        req = GetPlanningScene.Request()
+        req.components.components = PlanningSceneComponents.ALLOWED_COLLISION_MATRIX
+        fut = self.get_scene.call_async(req)
+        if not _wait(fut, 5.0):
+            raise ArmError("planning scene query timed out")
+        acm = fut.result().scene.allowed_collision_matrix
+        names = list(acm.entry_names)
+        rows = [list(e.enabled) for e in acm.entry_values]
+        if obj not in names:
+            names.append(obj)
+            for r in rows:
+                r.append(False)
+            rows.append([False] * len(names))
+        oi = names.index(obj)
+        for link in links:
+            if link in names:
+                li = names.index(link)
+                rows[oi][li] = rows[li][oi] = True
+        acm.entry_names = names
+        acm.entry_values = [AllowedCollisionEntry(enabled=r) for r in rows]
+        ps = PlanningScene(is_diff=True)
+        ps.allowed_collision_matrix = acm
+        ps.robot_state.is_diff = True
+        f2 = self.apply_scene.call_async(ApplyPlanningScene.Request(scene=ps))
+        if not _wait(f2, 5.0) or not f2.result().success:
+            raise ArmError("could not update the allowed collision matrix")
 
     def remove(self, name):
         o = CollisionObject(id=name, operation=CollisionObject.REMOVE)

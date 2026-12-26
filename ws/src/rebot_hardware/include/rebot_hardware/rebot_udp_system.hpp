@@ -25,6 +25,10 @@ public:
     const hardware_interface::HardwareComponentInterfaceParams & params) override;
   hardware_interface::CallbackReturn on_configure(const rclcpp_lifecycle::State & previous) override;
   hardware_interface::CallbackReturn on_cleanup(const rclcpp_lifecycle::State & previous) override;
+  hardware_interface::CallbackReturn on_error(const rclcpp_lifecycle::State & previous) override;
+  hardware_interface::return_type perform_command_mode_switch(
+    const std::vector<std::string> & start_interfaces,
+    const std::vector<std::string> & stop_interfaces) override;
   hardware_interface::CallbackReturn on_activate(const rclcpp_lifecycle::State & previous) override;
   hardware_interface::CallbackReturn on_deactivate(const rclcpp_lifecycle::State & previous) override;
 
@@ -43,6 +47,7 @@ private:
   int udp_port_{7701};
   int http_port_{7700};
   double state_timeout_s_{0.25};
+  double connect_timeout_s_{30.0};
   int sock_{-1};
   sockaddr_in addr_{};
   size_t n_{0};

@@ -11,11 +11,12 @@ hardware:=mock    emulates arming so the same tools work in pure simulation.
 import json
 import threading
 import time
-import urllib.error
-import urllib.request
+import http.client
+import urllib.parse
 
 import rclpy
-from controller_manager_msgs.srv import SwitchController
+from controller_manager_msgs.srv import ListControllers, ListHardwareComponents, SetHardwareComponentState, SwitchController
+from lifecycle_msgs.msg import State
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -35,9 +36,20 @@ class Manager(Node):
         super().__init__("rebot_manager")
         self.hardware = self.declare_parameter("hardware", "mock").value
         self.url = self.declare_parameter("driver_url", "http://host.docker.internal:7700").value
+        u = urllib.parse.urlsplit(self.url)
+        self.host, self.port = u.hostname, u.port or 80
+        self._tls = threading.local()
         self.confirm = self.declare_parameter("enable_confirm", "B601-DM").value
         self.cb = ReentrantCallbackGroup()
         self.pub = self.create_publisher(String, "/rebot/status", 10)
+        self.list_hw = self.create_client(ListHardwareComponents, "/controller_manager/list_hardware_components",
+                                          callback_group=ReentrantCallbackGroup())
+        self.set_hw = self.create_client(SetHardwareComponentState,
+                                         "/controller_manager/set_hardware_component_state",
+                                         callback_group=ReentrantCallbackGroup())
+        self.resync_tries = 0
+        self.list_ctrl = self.create_client(ListControllers, "/controller_manager/list_controllers",
+                                            callback_group=ReentrantCallbackGroup())
         self.switch = self.create_client(SwitchController, "/controller_manager/switch_controller",
                                          callback_group=self.cb)
         self.arm_traj = self.create_publisher(JointTrajectory, "/arm_controller/joint_trajectory", 10)
@@ -72,35 +84,92 @@ class Manager(Node):
 
     # ---------------------------------------------------------------- driver http
     def http(self, method, path, body=None, timeout=3.0):
+        """JSON request over a persistent connection per thread (new connections through Docker
+        Desktop's host proxy are occasionally dropped). A reused connection the driver closed is
+        reopened once; any other failure is reported."""
         data = json.dumps(body or {}).encode() if method == "POST" else None
-        req = urllib.request.Request(self.url + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return True, json.loads(r.read())
-        except urllib.error.HTTPError as e:
+        hdrs = {"Content-Type": "application/json"} if data is not None else {}
+        for attempt in (0, 1):
+            conn = getattr(self._tls, "conn", None)
+            fresh = conn is None
+            if fresh:
+                conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+                self._tls.conn = conn
+            conn.timeout = timeout
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
             try:
-                return False, json.loads(e.read())
-            except Exception:
-                return False, {"error": f"HTTP {e.code}"}
-        except (urllib.error.URLError, OSError) as e:
-            return False, {"error": f"rebot-driver not reachable at {self.url}: {e}"}
+                conn.request(method, path, body=data, headers=hdrs)
+                r = conn.getresponse()
+                raw = r.read()
+            except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError) as e:
+                conn.close()
+                self._tls.conn = None
+                if fresh or attempt:
+                    return False, {"error": f"rebot-driver not reachable at {self.url}: {e}"}
+                continue                      # stale keep-alive connection: reopen once
+            except (OSError, http.client.HTTPException) as e:
+                conn.close()
+                self._tls.conn = None
+                return False, {"error": f"rebot-driver not reachable at {self.url}: {e}"}
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                return False, {"error": f"HTTP {r.status}: non-JSON reply"}
+            return (200 <= r.status < 300), obj
+        return False, {"error": f"rebot-driver not reachable at {self.url}"}
 
     # ---------------------------------------------------------------- controller resync
-    def restart_controllers(self):
+    def _call(self, client, req, timeout):
+        fut = client.call_async(req)
+        t0 = time.monotonic()
+        while not fut.done() and time.monotonic() - t0 < timeout:
+            time.sleep(0.01)
+        return fut.result() if fut.done() else None
+
+    def ensure_hardware(self):
+        """Reconnect the ros2_control hardware if it dropped the driver (driver restart or stall)."""
+        if not self.list_hw.wait_for_service(timeout_sec=2.0):
+            return False, "controller_manager not available"
+        res = self._call(self.list_hw, ListHardwareComponents.Request(), 3.0)
+        if res is None:
+            return False, "controller_manager did not list hardware"
+        for c in res.component:
+            if c.state.id == State.PRIMARY_STATE_ACTIVE:
+                continue
+            self.get_logger().warning(f"hardware '{c.name}' is {c.state.label}; reconnecting to the driver")
+            req = SetHardwareComponentState.Request(name=c.name)
+            req.target_state = State(id=State.PRIMARY_STATE_ACTIVE, label="active")
+            r = self._call(self.set_hw, req, 35.0)
+            if r is None or not r.ok:
+                return False, f"could not reactivate hardware '{c.name}' (was {c.state.label})"
+        return True, ""
+
+    def restart_controllers(self, manual=False):
+        if manual:
+            self.resync_tries = 0
+        ok, why = self.ensure_hardware()
+        if not ok:
+            return False, why
         if not self.switch.wait_for_service(timeout_sec=2.0):
             return False, "controller_manager not available"
-        req = SwitchController.Request()
-        req.deactivate_controllers = CONTROLLERS
-        req.activate_controllers = CONTROLLERS
-        req.strictness = SwitchController.Request.STRICT
-        fut = self.switch.call_async(req)
-        t0 = time.monotonic()
-        while not fut.done() and time.monotonic() - t0 < 5.0:
-            time.sleep(0.01)
-        ok = fut.done() and fut.result() is not None and fut.result().ok
+        # deactivate whatever is active (best effort: some may already be inactive), then activate strictly
+        off = SwitchController.Request(deactivate_controllers=CONTROLLERS,
+                                       strictness=SwitchController.Request.BEST_EFFORT)
+        self._call(self.switch, off, 5.0)
+        on = SwitchController.Request(activate_controllers=CONTROLLERS + ["joint_state_broadcaster"],
+                                      strictness=SwitchController.Request.BEST_EFFORT)
+        self._call(self.switch, on, 5.0)
         self.last_resync = time.monotonic()
-        return ok, "controllers restarted from the current pose" if ok else "controller restart failed"
+        res = self._call(self.list_ctrl, ListControllers.Request(), 3.0)
+        if res is None:
+            return False, "controller_manager did not list controllers"
+        states = {c.name: c.state for c in res.controller}
+        bad = [f"{n} {states.get(n, 'missing')}" for n in CONTROLLERS + ["joint_state_broadcaster"]
+               if states.get(n) != "active"]
+        if bad:
+            return False, "controller restart failed: " + ", ".join(bad)
+        return True, "controllers restarted from the current pose"
 
     def wait_mode(self, want, timeout):
         t0 = time.monotonic()
@@ -138,7 +207,7 @@ class Manager(Node):
         st = self.wait_mode({"ACTIVE"}, 4.0)
         if not st or st["mode"] != "ACTIVE":
             return False, f"driver did not become active: {st and st['message']}"
-        ok, msg = self.restart_controllers()
+        ok, msg = self.restart_controllers(manual=True)
         if ok:
             time.sleep(0.2)
             msg += self.unpark()
@@ -155,7 +224,7 @@ class Manager(Node):
             if st["mode"] == "FAULT":
                 return False, st["message"]
             if st["mode"] == "ACTIVE":
-                self.restart_controllers()
+                self.restart_controllers(manual=True)
             return True, st["message"]
         return True, r.get("result", "ok")
 
@@ -184,7 +253,7 @@ class Manager(Node):
             return True, "hold (mock)"
         ok, msg = self._driver_cmd("/hold")
         if ok:
-            self.restart_controllers()
+            self.restart_controllers(manual=True)
         return ok, msg
 
     def clear(self):
@@ -192,7 +261,7 @@ class Manager(Node):
             return True, "no fault (mock)"
         ok, msg = self._driver_cmd("/clear")
         if ok:
-            self.restart_controllers()
+            self.restart_controllers(manual=True)
         return ok, msg
 
     def disable(self):
@@ -220,11 +289,22 @@ class Manager(Node):
                       "comm_ok": False}
             st["hardware"] = "driver"
             # resync: the driver refuses a stream that does not start at the arm (e.g. after homing).
+            if ok and st.get("stream_captured"):
+                self.resync_tries = 0
             if ok and st.get("mode") == "ACTIVE" and not st.get("stream_captured") and st.get("stream_error") \
                     and time.monotonic() - self.last_resync > 1.0 and not self.lock.locked():
-                self.get_logger().warning(f"resyncing controllers: {st['stream_error']}")
-                threading.Thread(target=self.restart_controllers, daemon=True).start()
+                if self.resync_tries < 3:
+                    self.resync_tries += 1
+                    self.get_logger().warning(f"resyncing controllers ({self.resync_tries}/3): {st['stream_error']}")
+                    threading.Thread(target=self.restart_controllers, daemon=True).start()
+                elif self.resync_tries == 3:
+                    self.resync_tries += 1
+                    self.get_logger().error("controllers could not resync to the arm after 3 tries; the arm is "
+                                            f"holding and will not follow commands. Last error: {st['stream_error']}. "
+                                            "Call /rebot/hold or re-enable.")
                 self.last_resync = time.monotonic()
+            if self.resync_tries > 3:
+                st["message"] = "controllers out of sync with the arm (holding): " + st.get("stream_error", "")
         self.state = st
         self.pub.publish(String(data=json.dumps(st)))
 

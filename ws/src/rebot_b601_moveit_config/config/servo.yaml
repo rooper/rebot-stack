@@ -19,8 +19,10 @@ check_collisions: true
 collision_check_rate: 20.0
 self_collision_proximity_threshold: 0.015
 scene_collision_proximity_threshold: 0.03
-lower_singularity_threshold: 17.0
-hard_stop_singularity_threshold: 30.0
+# Jacobian condition number mixes m and rad, so it scales with arm size. Measured on this arm:
+# median pose 39, ready 15, wrist-aligned 157, true singularities in the thousands.
+lower_singularity_threshold: 60.0
+hard_stop_singularity_threshold: 250.0
 leaving_singularity_threshold_multiplier: 2.0
 joint_limit_margins: [0.1]
 halt_all_joints_in_joint_mode: true

@@ -86,8 +86,11 @@ class Driver:
         self.events = deque(maxlen=200)
         self.log_path = None
         if log_dir:
+            import queue
             os.makedirs(log_dir, exist_ok=True)
             self.log_path = os.path.join(log_dir, time.strftime("driver-%Y%m%d-%H%M%S.jsonl"))
+            self._log_q = queue.SimpleQueue()
+            threading.Thread(target=self._log_writer, name="rebot-log", daemon=True).start()
         self.running = False
         self.thread = None
         self.state_listeners = []
@@ -95,17 +98,45 @@ class Driver:
 
     # ------------------------------------------------------------------ logging
     def event(self, kind, **kw):
+        """Record an event. Never blocks: file I/O happens on a writer thread, because a disk
+        stall inside the control loop would trip the motors' CAN timeout."""
         e = {"t": time.time(), "event": kind, **kw}
         self.events.append(e)
         if self.log_path:
-            with open(self.log_path, "a") as f:
+            self._log_q.put(e)
+
+    def _log_writer(self):
+        with open(self.log_path, "a") as f:
+            while True:
+                e = self._log_q.get()
+                if e is None:
+                    return
                 f.write(json.dumps(e) + "\n")
+                if self._log_q.empty():
+                    f.flush()
 
     # ------------------------------------------------------------------ loop
     def start(self):
         self.running = True
+        self._beat = self.clock()
         self.thread = threading.Thread(target=self._run, name="rebot-driver", daemon=True)
         self.thread.start()
+        threading.Thread(target=self._stall_watch, name="rebot-stall-watch", daemon=True).start()
+
+    def _stall_watch(self, limit_s=0.06):
+        """Diagnostics: if the control loop stops beating, record where every thread is."""
+        import sys, traceback
+        dumped = False
+        while self.running:
+            time.sleep(0.01)
+            late = self.clock() - self._beat
+            if late > limit_s and not dumped:
+                stacks = {t.name: "".join(traceback.format_stack(sys._current_frames().get(t.ident)))[-1500:]
+                          for t in threading.enumerate() if t.ident in sys._current_frames()}
+                self.event("loop_stall", late_ms=round(late * 1000, 1), stacks=stacks)
+                dumped = True
+            elif late < limit_s:
+                dumped = False
 
     def stop_loop(self):
         self.running = False
@@ -126,6 +157,7 @@ class Driver:
                 if g > 20:
                     self.gaps_over_20ms += 1
             t_prev = t0
+            self._beat = t0
             try:
                 self.step()
             except Exception as e:  # never die silently with torque on

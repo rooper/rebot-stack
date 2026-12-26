@@ -60,6 +60,7 @@ class JoyTeleop(Node):
         self.held_since = {}
         self.frame_tool = False
         self.servo_ready = False
+        self.servo_setup_running = False
         self.moving = False
         self.grip = None
         self.grip_meas = None
@@ -72,17 +73,29 @@ class JoyTeleop(Node):
             self.grip_meas = msg.position[msg.name.index("finger_left")]
 
     def ensure_servo(self):
+        """Non-blocking: returns readiness; starts the Servo setup in the background if needed."""
         if self.servo_ready:
             return True
-        if not (self.srv_type.wait_for_service(0.5) and self.srv_pause.wait_for_service(0.5)):
-            self.say("MoveIt Servo not available")
-            return False
-        r = self.srv_type.call(ServoCommandType.Request(command_type=ServoCommandType.Request.TWIST))
-        p = self.srv_pause.call(SetBool.Request(data=False))
-        self.servo_ready = bool(r and r.success and p and p.success)
-        if not self.servo_ready:
-            self.say("could not start MoveIt Servo")
-        return self.servo_ready
+        if not self.servo_setup_running:
+            self.servo_setup_running = True
+            threading.Thread(target=self._setup_servo, daemon=True).start()
+        return False
+
+    def _setup_servo(self):
+        try:
+            if not (self.srv_type.wait_for_service(2.0) and self.srv_pause.wait_for_service(2.0)):
+                self.say("MoveIt Servo not available")
+                return
+            f1 = self.srv_type.call_async(ServoCommandType.Request(command_type=ServoCommandType.Request.TWIST))
+            f2 = self.srv_pause.call_async(SetBool.Request(data=False))
+            t0 = time.monotonic()
+            while not (f1.done() and f2.done()) and time.monotonic() - t0 < 3.0:
+                time.sleep(0.01)
+            ok = f1.done() and f2.done() and f1.result().success and f2.result().success
+            self.servo_ready = bool(ok)
+            self.say("MoveIt Servo ready (twist)" if ok else "could not start MoveIt Servo")
+        finally:
+            self.servo_setup_running = False
 
     def say(self, text):
         self.get_logger().info(text)
@@ -94,9 +107,13 @@ class JoyTeleop(Node):
             if not c.wait_for_service(1.0):
                 self.say(f"/rebot/{name} unavailable")
                 return
-            r = c.call(Trigger.Request())
+            fut = c.call_async(Trigger.Request())
+            t0 = time.monotonic()
+            while not fut.done() and time.monotonic() - t0 < 90:
+                time.sleep(0.02)
+            r = fut.result() if fut.done() else None
             self.say(f"{name}: {r.message}" if r else f"{name}: no response")
-            self.servo_ready = False  # controllers may have restarted
+            self.servo_ready = False  # controllers may have restarted; re-arm Servo on next use
         threading.Thread(target=run, daemon=True).start()
 
     def stop_twist(self):

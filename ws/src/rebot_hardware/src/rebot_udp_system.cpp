@@ -52,6 +52,7 @@ hardware_interface::CallbackReturn RebotUdpSystem::on_init(
   udp_port_ = std::stoi(get("driver_udp_port", "7701"));
   http_port_ = std::stoi(get("driver_http_port", "7700"));
   state_timeout_s_ = std::stod(get("state_timeout_s", "0.25"));
+  connect_timeout_s_ = std::stod(get("connect_timeout_s", "30"));
   n_ = info_.joints.size();
   for (const auto & j : info_.joints) {
     bool has_pos = false;
@@ -112,9 +113,16 @@ hardware_interface::CallbackReturn RebotUdpSystem::on_configure(const rclcpp_lif
 {
   std::vector<std::string> names;
   std::string err;
-  if (!fetch_joint_names(names, err)) {
-    RCLCPP_FATAL(LOG, "%s. Start rebot-driver on the host first.", err.c_str());
-    return CallbackReturn::ERROR;
+  const double t_end = steady_.now().seconds() + connect_timeout_s_;
+  while (!fetch_joint_names(names, err)) {
+    if (steady_.now().seconds() > t_end) {
+      RCLCPP_FATAL(LOG, "%s (waited %.0f s). Start rebot-driver on the host first.", err.c_str(),
+        connect_timeout_s_);
+      return CallbackReturn::ERROR;
+    }
+    RCLCPP_WARN_THROTTLE(LOG, steady_, 5000, "%s; waiting for rebot-driver...", err.c_str());
+    names.clear();
+    usleep(500000);
   }
   if (names.size() != n_) {
     RCLCPP_FATAL(LOG, "driver has %zu joints, URDF ros2_control has %zu", names.size(), n_);
@@ -147,6 +155,28 @@ hardware_interface::CallbackReturn RebotUdpSystem::on_configure(const rclcpp_lif
 
 hardware_interface::CallbackReturn RebotUdpSystem::on_cleanup(const rclcpp_lifecycle::State &)
 {
+  if (sock_ >= 0) {close(sock_);}
+  sock_ = -1;
+  return CallbackReturn::SUCCESS;
+}
+
+hardware_interface::return_type RebotUdpSystem::perform_command_mode_switch(
+  const std::vector<std::string> & start_interfaces, const std::vector<std::string> &)
+{
+  // A controller is about to claim our command interfaces. JTC starts from the command interface
+  // value if set, so make that the measured pose: a restarted stream must begin where the arm is.
+  if (!start_interfaces.empty()) {
+    cmd_pos_ = pos_;
+    std::fill(cmd_vel_.begin(), cmd_vel_.end(), 0.0);
+  }
+  return hardware_interface::return_type::OK;
+}
+
+hardware_interface::CallbackReturn RebotUdpSystem::on_error(const rclcpp_lifecycle::State &)
+{
+  // Lost the driver (restarted, stalled). Return to UNCONFIGURED so the manager can reconnect
+  // with set_hardware_component_state; the driver itself is already holding the arm.
+  RCLCPP_ERROR(LOG, "lost rebot-driver; hardware back to unconfigured (rebot manager reconnects on enable)");
   if (sock_ >= 0) {close(sock_);}
   sock_ = -1;
   return CallbackReturn::SUCCESS;
