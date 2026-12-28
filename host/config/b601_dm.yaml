@@ -27,8 +27,10 @@ payload:                       # added to the gravity model at end_link (experim
 # Physical poses below (home, park_rest, sim contact) are shifted by the same offsets.
 # gains from Seeed reBotArm_control_py rebotarm_dm.yaml (MIT hold gains); kd capped at 5 by the protocol
 joints:
-  - {name: joint1, motor_id: 0x01, feedback_id: 0x11, model: 4340P, kp: 120.0, kd: 5.0, min: -2.75, max: 2.75, max_vel: 1.5,
-     offset: -3.1416, wrap: true}   # base turned 180 deg 2026-12-26: the front is the old back
+  - {name: joint1, motor_id: 0x01, feedback_id: 0x11, model: 4340P, kp: 120.0, kd: 5.0, min: -6.0, max: 6.0, max_vel: 1.5,
+     offset: -3.1416, wrap: true}   # base turned 180 deg 2026-12-26: the front is the old back.
+     # No software travel limit (+-6 bounds the numbers only): the turntable's hard stop is the limit;
+     # running into it is a following-error fault that holds.
   - {name: joint2, motor_id: 0x02, feedback_id: 0x12, model: 4340P, kp: 120.0, kd: 5.0, min: -3.09, max: -0.014, max_vel: 1.5, offset: -0.0147}
   - {name: joint3, motor_id: 0x03, feedback_id: 0x13, model: 4340P, kp: 120.0, kd: 5.0, min: -3.09, max: 0.0, max_vel: 1.5}
   - {name: joint4, motor_id: 0x04, feedback_id: 0x14, model: "4310", kp: 18.0, kd: 2.0, min: -1.82, max: 1.52, max_vel: 2.0, offset: 0.0317}

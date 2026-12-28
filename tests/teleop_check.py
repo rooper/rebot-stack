@@ -19,7 +19,7 @@ from mcp_client import Session  # noqa: E402
 from test_e2e_teleop import LB, joy_pub, joy_stream  # noqa: E402
 
 S = Session()
-LIMITS = {"joint1": (-2.75, 2.75), "joint2": (-3.09, 0.0), "joint3": (-3.09, 0.0), "joint4": (-1.82, 1.52),
+LIMITS = {"joint1": (-6.0, 6.0), "joint2": (-3.09, 0.0), "joint3": (-3.09, 0.0), "joint4": (-1.82, 1.52),
           "joint5": (-1.52, 1.52), "joint6": (-3.09, 3.09)}
 STARTS = [("hover", 0.25, 0.0, 0.12), ("near", 0.16, 0.0, 0.06), ("far", 0.38, 0.0, 0.06),
           ("left", 0.22, 0.20, 0.06), ("right", 0.22, -0.20, 0.06)]

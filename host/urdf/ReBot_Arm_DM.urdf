@@ -106,7 +106,9 @@
     <parent link="base_link" />
     <child link="link1" />
     <axis xyz="0 0 1" />
-    <limit lower="-2.8" upper="2.8" effort="27" velocity="50" />
+    <!-- no software travel limit: the turntable has its own hard stop. +-6 rad only bounds the
+         numbers (motor range +-12.5 rad) -->
+    <limit lower="-6.0" upper="6.0" effort="27" velocity="50" />
   </joint>
   <link name="link2">
     <inertial>
