@@ -227,6 +227,9 @@ class Driver:
             else:
                 self.miss[i] += 1
             if r.status >= 0:
+                if j.wrap and not self.enabled:   # re-pick the turn only with torque off, so commands never jump
+                    raw = r.pos * j.scale + j.offset
+                    j.turns = 2 * math.pi * round(raw / (2 * math.pi))
                 self.meas[i] = j.to_joint(r.pos)
                 self.meas_vel[i] = r.vel * j.scale
                 self.effort[i] = r.torque / j.scale

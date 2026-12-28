@@ -22,12 +22,14 @@ class JointCfg:
     gravity: bool = True
     max_lead: float = 0.0     # >0: target kept within this of measured (force limit); 0 = off
     following_check: bool = True
+    wrap: bool = False        # continuous joint: report within (-pi, pi] whatever turn the encoder is on
+    turns: float = 0.0        # runtime (wrap joints): whole turns removed, frozen while torque is on
 
     def to_joint(self, motor):
-        return motor * self.scale + self.offset
+        return motor * self.scale + self.offset - self.turns
 
     def to_motor(self, joint):
-        return (joint - self.offset) / self.scale
+        return (joint + self.turns - self.offset) / self.scale
 
 
 @dataclass

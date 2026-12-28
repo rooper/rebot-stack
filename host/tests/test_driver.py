@@ -247,7 +247,7 @@ def test_jam_causes_fault_hold_not_limp(rig):
     d, sim = rig
     active(d)
     i1 = idx(d, "joint1")
-    sim.block[i1] = 0.0
+    sim.block[i1] = d.cfg.joints[i1].to_motor(0.0)   # sim hooks are in motor units
     d.move_joints({"joint1": 1.5}, 1.0)
     assert wait(lambda: d.mode == Mode.FAULT, 3)
     assert "following error" in d.fault and d.enabled
