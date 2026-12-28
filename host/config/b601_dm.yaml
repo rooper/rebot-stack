@@ -37,7 +37,7 @@ joints:
   # Gripper: URDF finger_left travel (m) = motor rad * -0.01 (closed at zero; -2.07 rad measured at half open).
   # max 0.040 (-4.0 rad) until full open is measured. Squeeze torque <= kp * max_lead / |scale| = 1.6 Nm.
   - {name: finger_left, motor_id: 0x07, feedback_id: 0x17, model: "4310", kp: 8.0, kd: 1.0, min: 0.0, max: 0.040,
-     max_vel: 0.04, scale: -0.01, gravity: false, max_lead: 0.002}
+     max_vel: 0.04, scale: -0.01, gravity: false, max_lead: 0.002, wrap: true}
 
 # Folded home. J4 sits just clear of the forearm (at J4 >= +0.042 the wrist touches it).
 home: {joint1: 0.0, joint2: -0.0147, joint3: 0.0, joint4: -0.0183, joint5: 0.0, joint6: 0.0}
