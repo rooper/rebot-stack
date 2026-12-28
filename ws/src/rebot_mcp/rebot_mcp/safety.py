@@ -9,7 +9,7 @@ class Policy:
     # TCP workspace box in base_link (metres). Targets outside are refused.
     x: tuple = (-0.15, 0.65)
     y: tuple = (-0.55, 0.55)
-    z: tuple = (0.01, 0.75)          # tool point; pointing down, the fingertips sit ~6 mm below it
+    z: tuple = (0.02, 0.75)          # tool point; pointing down, the fingertips sit 15 mm below it (>= 5 mm off the table)
     max_speed: float = 0.5           # cap on velocity/acceleration scaling an agent may request (0..1]
     default_speed: float = 0.25
     max_step_m: float = 0.40         # largest single relative translation

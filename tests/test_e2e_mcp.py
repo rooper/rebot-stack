@@ -118,15 +118,15 @@ def test_pick_and_place_top_down():
     """Simulated fingers close on nothing, so pick must fail loudly and leave the arm lifted; place works."""
     if call("get_state")["mode"] != "ACTIVE":
         assert call("enable")["ok"]
-    r = call("pick", x=0.28, y=0.05, z=0.015)
+    r = call("pick", x=0.28, y=0.05, z=0.025)
     assert r["ok"] is False and "closed on nothing" in r["error"], r
     st = call("get_state")
-    assert abs(st["tcp"]["xyz"][2] - 0.095) < 0.01, st["tcp"]          # retreated 8 cm up
+    assert abs(st["tcp"]["xyz"][2] - 0.105) < 0.01, st["tcp"]          # retreated 8 cm up
     x, y, z, w = st["tcp"]["quat_xyzw"]
     assert 1 - 2 * (x * x + y * y) < -0.995                             # gripper pointing down
-    r = call("place", x=0.22, y=-0.08, z=0.015, yaw=0.5)
+    r = call("place", x=0.22, y=-0.08, z=0.025, yaw=0.5)
     assert r["ok"] and r["holding"] is False, r
-    assert call("pick", x=0.28, y=0.05, z=0.002)["ok"] is False         # below the workspace floor
+    assert call("pick", x=0.28, y=0.05, z=0.012)["ok"] is False         # below the workspace floor
     assert call("go_to_named_pose", name="hover")["ok"]
 
 

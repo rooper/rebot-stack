@@ -263,11 +263,12 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
         arm.run(arm.pose_constraints(above, q), speed * 0.5, linear=True, goal_pose=(above, q))
 
     @tool
-    def pick(x: float, y: float, z: float = 0.015, yaw: float = 0.0, speed: float | None = None) -> dict:
+    def pick(x: float, y: float, z: float = 0.025, yaw: float = 0.0, speed: float | None = None) -> dict:
         """Pick up a small object from the table with the gripper pointing straight down: open, move
         8 cm above (x, y), descend straight down to tool-point height z, close, lift straight up.
-        z: metres above the table for the point between the fingertips (about half the object's
-        height, at least 0.01). yaw: gripper rotation about vertical (radians; 0 = jaws close along y).
+        z: metres above the table for the tool point, which sits 15 mm back from the fingertips:
+        fingertips end at z - 0.015. Default 0.025 (tips 1 cm up) suits objects 2-5 cm tall;
+        minimum 0.02. yaw: gripper rotation about vertical (radians; 0 = jaws close along y).
         Fails (ok=false) if the fingers close on nothing."""
         safety.check_finite(x=x, y=y, z=z, yaw=yaw)
         safety.check_position(policy, x, y, z)
@@ -284,7 +285,7 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
         return done({"holding": True, "width_m": g["width_m"]})
 
     @tool
-    def place(x: float, y: float, z: float = 0.015, yaw: float = 0.0, speed: float | None = None) -> dict:
+    def place(x: float, y: float, z: float = 0.025, yaw: float = 0.0, speed: float | None = None) -> dict:
         """Put down the held object: move 8 cm above (x, y) pointing straight down, descend to tool-point
         height z (the same z it was picked at, plus the height of anything it is placed on), open,
         lift straight up."""
