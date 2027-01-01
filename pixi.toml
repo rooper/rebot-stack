@@ -21,6 +21,7 @@ ros-jazzy-robot-state-publisher = "*"
 ros-jazzy-joint-state-publisher = "*"
 ros-jazzy-pinocchio = "*"
 ros-jazzy-launch-testing-ament-cmake = "*"
+ros-jazzy-rmw-cyclonedds-cpp = "*"   # macOS DDS (see [target.osx-arm64.activation.env])
 numpy = "*"
 pytest = "<9"   # launch_testing's pytest plugin uses the `path` hook argument pytest 9 removed
 # setuptools 80 dropped `setup.py develop --editable`, which colcon --symlink-install uses
@@ -38,11 +39,12 @@ roslibpy = "*"         # tests
 motorbridge = "==0.6.1"  # host driver, real arm
 pygame-ce = "*"        # gamepad bridge
 
-# macOS: Fast DDS over shared memory only: no network sockets, so nothing leaves the Mac. With the
-# default transports and ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST, ros2_control_node intermittently
-# never received /robot_description (2 of 5 starts); SHM-only with default discovery: 5 of 5.
+# macOS: Cyclone DDS on loopback, 8 KB messages (native/cyclonedds.xml). Not Fast DDS 2.14: on macOS
+# its discovery deadlocks when many nodes start at once (a node then never answers services or
+# never gets /robot_description), and its shared memory leaves segments that hang later starts.
 [target.osx-arm64.activation.env]
-FASTDDS_BUILTIN_TRANSPORTS = "SHM"
+RMW_IMPLEMENTATION = "rmw_cyclonedds_cpp"
+CYCLONEDDS_URI = "file://$PIXI_PROJECT_ROOT/native/cyclonedds.xml"
 
 [tasks]
 build = { cmd = "colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release", cwd = "ws" }

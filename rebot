@@ -100,8 +100,8 @@ start_ros_native() {
   local prio=()
   [ "${REBOT_ROS_BACKGROUND:-0}" = 1 ] && prio=(taskpolicy -b nice -n 19)
   mkdir -p "$LOGS/ros"
-  # Keep DDS on this machine. macOS: pixi.toml sets FASTDDS_BUILTIN_TRANSPORTS=SHM (no network sockets at
-  # all); there LOCALHOST discovery intermittently never delivered /robot_description. Elsewhere: LOCALHOST.
+  # Keep DDS on this machine. macOS: pixi.toml selects Cyclone DDS with native/cyclonedds.xml (loopback,
+  # no multicast). Elsewhere: ROS's LOCALHOST discovery range.
   [ "$(uname)" = Darwin ] || export ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}"
   # Own session (setsid) so down can signal the launch and every node it started as one group.
   # A background job of a non-interactive shell starts with SIGINT ignored, and the nodes would inherit

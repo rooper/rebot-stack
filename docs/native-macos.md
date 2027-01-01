@@ -26,10 +26,17 @@ Ports (env, defaults as Docker): `REBOT_DRIVER_HTTP_PORT` 7700, `REBOT_DRIVER_UD
 pixi run python -m pytest -q tests/test_e2e_mcp.py tests/test_e2e_teleop.py   # stack up; same REBOT_*_PORT env
 ```
 
+## DDS
+
+Cyclone DDS on loopback (`native/cyclonedds.xml`, selected in `pixi.toml`): no multicast, 8 KB messages, sent only to 127.0.0.1. Its sockets bind all interfaces, but with multicast off nothing else on the network discovers them. ROS 2 nodes started the usual way inside `pixi shell` pick up the same settings.
+
+Not Fast DDS (the ROS default): on macOS, version 2.14 deadlocked in discovery when the stack's ~15 nodes started together. The affected node stopped answering services or never received `/robot_description`. Its shared-memory transport also leaves half-created segments behind when a process is killed, and every later start spins on them. Either DDS needs messages of 8 KB or less, because macOS caps UDP datagrams at 9216 bytes (`net.inet.udp.maxdgram`) and `/robot_description` is 25 KB.
+
+Measured on an M-series 16 GB Mac, sim: 8 of 8 starts in 5 to 8 s; whole stack about 0.6 cores at idle (Docker: 3 to 6).
+
 ## Known issues
 
 - No RViz. Use Foxglove on `ws://127.0.0.1:8765`.
-- Sometimes `ros2_control_node` never receives `/robot_description`, and `up` fails with a message saying so. Run `down`, then `up` again. On a memory-starved 16 GB Mac (swap nearly full) it hit 0 of 6 to 5 of 8 starts. It happened with Fast DDS over shared memory, Fast DDS over UDP, and Cyclone DDS alike.
-- Under heavy CPU or memory load, the teleop test's jog-distance checks can fall 10–20 % short.
-- DDS uses shared memory only (`FASTDDS_BUILTIN_TRANSPORTS=SHM`, set in `pixi.toml`) and opens no network sockets. The driver, rosbridge, Foxglove and MCP listen on 127.0.0.1. A firewall or network filter (Little Snitch, LuLu) that prompts on loopback connections can block these. Allow them for this folder's `.pixi/envs/default` binaries.
-- `ros2` CLI: run it inside `pixi shell`, then `source ws/install/setup.bash`. `RTPS_TRANSPORT_SHM ... open_and_lock_file failed` lines are harmless. `fastdds shm clean` removes stale segments left by killed processes.
+- Under heavy CPU or memory load, the teleop test's jog-distance checks can fall 10–20 % short (Docker too).
+- The driver, rosbridge, Foxglove and MCP listen on 127.0.0.1. A firewall or network filter (Little Snitch, LuLu) that prompts on loopback connections can block these. Allow them for this folder's `.pixi/envs/default` binaries.
+- `ros2` CLI: run it inside `pixi shell`, then `source ws/install/setup.bash`.
