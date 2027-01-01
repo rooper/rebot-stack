@@ -10,7 +10,7 @@
     </joint>
   </xacro:macro>
 
-  <xacro:macro name="rebot_b601_ros2_control" params="hardware driver_host driver_udp_port tool:=gripper">
+  <xacro:macro name="rebot_b601_ros2_control" params="hardware driver_host driver_udp_port driver_http_port tool:=gripper">
     <ros2_control name="RebotB601" type="system">
       <hardware>
         <xacro:if value="${hardware == 'mock'}">
@@ -22,6 +22,7 @@
           <plugin>rebot_hardware/RebotUdpSystem</plugin>
           <param name="driver_host">${driver_host}</param>
           <param name="driver_udp_port">${driver_udp_port}</param>
+          <param name="driver_http_port">${driver_http_port}</param>
           <param name="state_timeout_s">0.25</param>
         </xacro:if>
       </hardware>

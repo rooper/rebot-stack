@@ -1,11 +1,12 @@
 """Tiny MCP client helper for the end-to-end tests."""
 
 import json
+import os
 
 import anyio
 import mcp
 
-URL = "http://127.0.0.1:8081/mcp"
+URL = f"http://127.0.0.1:{os.environ.get('REBOT_MCP_PORT', '8081')}/mcp"
 
 
 def result_json(r):

@@ -21,7 +21,7 @@ _ROS = {}
 def joy_pub():
     """One rosbridge connection per test session (roslibpy's reactor cannot be restarted)."""
     if "pub" not in _ROS:
-        ros = roslibpy.Ros(host="127.0.0.1", port=9090)
+        ros = roslibpy.Ros(host="127.0.0.1", port=int(os.environ.get("REBOT_ROSBRIDGE_PORT", "9090")))
         ros.run(timeout=10)
         _ROS["pub"] = roslibpy.Topic(ros, "/joy", "sensor_msgs/msg/Joy")
         _ROS["pub"].advertise()

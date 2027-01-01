@@ -10,3 +10,4 @@ vendor/
 .pytest_cache/
 logs/
 site.env
+.pixi/

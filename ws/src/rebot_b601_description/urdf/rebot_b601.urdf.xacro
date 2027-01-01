@@ -9,6 +9,7 @@
   <xacro:arg name="hardware" default="mock"/>
   <xacro:arg name="driver_host" default="host.docker.internal"/>
   <xacro:arg name="driver_udp_port" default="7701"/>
+  <xacro:arg name="driver_http_port" default="7700"/>
   <xacro:arg name="tool" default="gripper"/>
   <xacro:property name="tool" value="$(arg tool)"/>
 
@@ -96,5 +97,6 @@
   </xacro:if>
 
   <xacro:rebot_b601_ros2_control hardware="$(arg hardware)" driver_host="$(arg driver_host)"
-                                 driver_udp_port="$(arg driver_udp_port)" tool="${tool}"/>
+                                 driver_udp_port="$(arg driver_udp_port)" driver_http_port="$(arg driver_http_port)"
+                                 tool="${tool}"/>
 </robot>

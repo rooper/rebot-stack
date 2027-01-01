@@ -141,6 +141,11 @@ class ArmClient(Node):
         if not _wait(fut, timeout):
             raise ArmError(f"/rebot/{name} timed out")
         r = fut.result()
+        # /rebot/status is a 10 Hz snapshot: wait for one taken after the command finished, so the
+        # next get_state shows its result (e.g. IDLE after park), not the last tick before it.
+        t_done = time.monotonic()
+        while getattr(self, "status_t", 0.0) <= t_done and time.monotonic() - t_done < 0.5:
+            time.sleep(0.01)
         return bool(r.success), r.message
 
     # ------------------------------------------------------------------ planning / motion

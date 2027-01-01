@@ -1,33 +1,61 @@
 #!/usr/bin/env bash
 # One command for the whole system.
-#   ./rebot up [real|sim|mock] [--rviz]   driver (real arm or simulated) + ROS stack + gamepad bridge
+#   ./rebot up [real|sim|mock] [--rviz] [--native]   driver (real arm or simulated) + ROS stack + gamepad bridge
 #                                RViz renders in software and costs ~2 CPU cores: off unless --rviz
-#   ./rebot down                 park the arm, then stop everything
-#   ./rebot status
+#                                --native: ROS runs on the Mac (pixi, see docs/native-macos.md) instead of Docker
+#   ./rebot down [--native]      park the arm, then stop everything
+#   ./rebot status [--native]
 #   ./rebot touch-table          measure the table height by touching it (writes site.env)
+#
+# Native mode ports (env, defaults = Docker's): REBOT_DRIVER_HTTP_PORT 7700, REBOT_DRIVER_UDP_PORT 7701,
+# REBOT_ROSBRIDGE_PORT 9090, REBOT_FOXGLOVE_PORT 8765, REBOT_MCP_PORT 8081. Also ROS_DOMAIN_ID,
+# REBOT_GAMEPAD=0 (no gamepad bridge), REBOT_ROS_BACKGROUND=1 (ROS at background priority, E-cores).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-RUN="$ROOT/host/logs/run"; mkdir -p "$RUN"
-PY="$ROOT/host/.venv/bin/python"
-API=http://127.0.0.1:7700
 # table height, fitted tool: shared by the driver and the ROS stack
 if [ -f "$ROOT/site.env" ]; then    # per-setup values; variables already set in the environment win
   _env=$(env | grep '^REBOT_' || true); set -a; . "$ROOT/site.env"; set +a
   while IFS= read -r kv; do [ -n "$kv" ] && export "$kv"; done <<< "$_env"
 fi
 
+NATIVE=0; ARGS=()
+for a in "$@"; do
+  case "$a" in
+    --native) NATIVE=1 ;;
+    --rviz) export REBOT_RVIZ=true ;;
+    *) ARGS+=("$a") ;;
+  esac
+done
+set -- "${ARGS[@]+"${ARGS[@]}"}"
+
+if [ "$NATIVE" = 1 ]; then
+  PY="$ROOT/.pixi/envs/default/bin/python"     # one env for ROS, the driver, the gamepad bridge and tests
+  HTTP_PORT="${REBOT_DRIVER_HTTP_PORT:-7700}"; UDP_PORT="${REBOT_DRIVER_UDP_PORT:-7701}"
+  ROSBRIDGE_PORT="${REBOT_ROSBRIDGE_PORT:-9090}"; FOXGLOVE_PORT="${REBOT_FOXGLOVE_PORT:-8765}"
+  MCP_PORT="${REBOT_MCP_PORT:-8081}"
+  LOGS="$ROOT/host/logs/native"
+else
+  PY="$ROOT/host/.venv/bin/python"
+  HTTP_PORT=7700; UDP_PORT=7701; ROSBRIDGE_PORT=9090; FOXGLOVE_PORT=8765; MCP_PORT=8081
+  LOGS="$ROOT/host/logs"
+fi
+export REBOT_MCP_PORT="$MCP_PORT"       # read by tests/mcp_client.py (wait_stack)
+RUN="$LOGS/run"; mkdir -p "$RUN"
+API="http://127.0.0.1:$HTTP_PORT"
+
 alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
 mode() { curl -s -m 2 "$API/state" | "$PY" -c "import json,sys; print(json.load(sys.stdin)['mode'])" 2>/dev/null || echo NONE; }
 
 start_driver() {
   if alive driver; then echo "driver already running ($(mode))"; return; fi
-  local other; other=$(lsof -ti tcp:7700 -sTCP:LISTEN 2>/dev/null || true)
+  local other; other=$(lsof -ti tcp:"$HTTP_PORT" -sTCP:LISTEN 2>/dev/null || true)
   if [ -n "$other" ]; then
     echo "a rebot-driver not started by ./rebot is running (pid $other, mode $(mode))."
     echo "Park it (curl -X POST $API/park), then stop it (kill $other), and run ./rebot up again."
     exit 1
   fi
-  local args=(--config "$ROOT/host/config/b601_dm.yaml" --log-dir "$ROOT/host/logs")
+  local args=(--config "$ROOT/host/config/b601_dm.yaml" --log-dir "$LOGS"
+              --http-port "$HTTP_PORT" --udp-port "$UDP_PORT")
   [ "$1" = sim ] && args+=(--sim)
   # started directly (no subshell) so the recorded pid is the driver itself
   PYTHONPATH="$ROOT/host" nohup "$PY" -m rebot_driver "${args[@]}" >"$RUN/driver.out" 2>&1 &
@@ -41,9 +69,71 @@ start_driver() {
 }
 
 start_bridge() {
+  [ "${REBOT_GAMEPAD:-1}" = 0 ] && return
   alive gamepad && return
-  nohup "$PY" "$ROOT/host/gamepad_bridge.py" >"$RUN/gamepad.out" 2>&1 & echo $! >"$RUN/gamepad.pid"
+  nohup "$PY" "$ROOT/host/gamepad_bridge.py" --url "ws://127.0.0.1:$ROSBRIDGE_PORT" >"$RUN/gamepad.out" 2>&1 &
+  echo $! >"$RUN/gamepad.pid"
 }
+
+# --- native ROS (pixi) ---
+PIXI="${PIXI:-$(command -v pixi || echo "$HOME/.pixi/bin/pixi")}"
+
+check_native() {
+  [ -x "$PIXI" ] || { echo "pixi not found (curl -fsSL https://pixi.sh/install.sh | sh)"; exit 1; }
+  [ -x "$PY" ] || { echo "no pixi env: run 'pixi install' in $ROOT"; exit 1; }
+  if [ ! -f "$ROOT/ws/install/setup.bash" ]; then
+    echo "building the ROS workspace (first run)..."
+    (cd "$ROOT" && "$PIXI" run build) || { echo "build failed; fix it, then: pixi run build"; exit 1; }
+  fi
+  alive ros && return 0
+  local busy=0 p
+  for p in "$ROSBRIDGE_PORT" "$FOXGLOVE_PORT" "$MCP_PORT"; do
+    if lsof -ti tcp:"$p" -sTCP:LISTEN >/dev/null 2>&1; then echo "port $p is in use"; busy=1; fi
+  done
+  [ "$busy" = 0 ] || { echo "set REBOT_*_PORT to free ports (see ./rebot header)"; exit 1; }
+}
+
+start_ros_native() {
+  local hw="$1"
+  if alive ros; then echo "native ROS already running"; return; fi
+  check_native
+  local prio=()
+  [ "${REBOT_ROS_BACKGROUND:-0}" = 1 ] && prio=(taskpolicy -b nice -n 19)
+  mkdir -p "$LOGS/ros"
+  # Keep DDS on this machine. macOS: pixi.toml sets FASTDDS_BUILTIN_TRANSPORTS=SHM (no network sockets at
+  # all); there LOCALHOST discovery intermittently never delivered /robot_description. Elsewhere: LOCALHOST.
+  [ "$(uname)" = Darwin ] || export ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}"
+  # Own session (setsid) so down can signal the launch and every node it started as one group.
+  # A background job of a non-interactive shell starts with SIGINT ignored, and the nodes would inherit
+  # that: they'd ignore launch's SIGINT, get SIGKILLed, and leave stale Fast DDS shared-memory segments.
+  ROS_LOG_DIR="$LOGS/ros" REBOT_TABLE_Z="${REBOT_TABLE_Z:-0.0}" \
+  nohup ${prio[@]+"${prio[@]}"} perl -MPOSIX -e 'POSIX::setsid(); $SIG{INT} = "DEFAULT"; exec @ARGV or die "exec: $!"' \
+    bash -c 'shopt -s extglob; cd "$1/ws"; eval "$("$2" shell-hook --manifest-path "$1/pixi.toml")"; source install/setup.bash; shift 2; exec ros2 launch rebot_b601_bringup rebot.launch.py "$@"' \
+    _ "$ROOT" "$PIXI" hardware:="$hw" driver_host:=127.0.0.1 \
+    driver_http_port:="$HTTP_PORT" driver_udp_port:="$UDP_PORT" \
+    rosbridge_port:="$ROSBRIDGE_PORT" foxglove_port:="$FOXGLOVE_PORT" mcp_port:="$MCP_PORT" \
+    bind:=127.0.0.1 audit_dir:="$LOGS" rviz:="${REBOT_RVIZ:-false}" >"$RUN/ros.out" 2>&1 &
+  echo $! >"$RUN/ros.pid"
+  echo "native ROS started (pid $!, log $RUN/ros.out)"
+}
+
+stop_ros_native() {
+  alive ros || { rm -f "$RUN/ros.pid"; return 0; }
+  local pg; pg=$(cat "$RUN/ros.pid")            # session leader: pgid == pid
+  # SIGINT to ros2 launch only: it stops its nodes itself. Signalling the whole group would make
+  # launch respawn the nodes marked respawn=True before it shuts down.
+  kill -INT "$pg" 2>/dev/null || true
+  for _ in $(seq 100); do pgrep -g "$pg" >/dev/null || break; sleep 0.2; done
+  if pgrep -g "$pg" >/dev/null; then
+    echo "native ROS still running after 20 s; SIGTERM"; kill -TERM -- "-$pg" 2>/dev/null || true; sleep 3
+    pgrep -g "$pg" >/dev/null && { echo "SIGKILL"; kill -KILL -- "-$pg" 2>/dev/null || true; }
+  fi
+  rm -f "$RUN/ros.pid"
+}
+
+stack_up() { if [ "$NATIVE" = 1 ]; then start_ros_native "$1"; else "$ROOT/stack" up "$1" >/dev/null; fi; }
+stack_down() { if [ "$NATIVE" = 1 ]; then stop_ros_native; else "$ROOT/stack" down >/dev/null 2>&1 || true; fi; }
+stack_logs() { if [ "$NATIVE" = 1 ]; then tail -30 "$RUN/ros.out"; else "$ROOT/stack" logs 30; fi; }
 
 wait_stack() {
   cd "$ROOT"
@@ -54,26 +144,33 @@ from mcp_client import Session
 st = Session().call("get_state")
 sys.exit(0 if st.get("joints") and "mode" in st else 1)
 PY
+    if [ "$NATIVE" = 1 ] && ! alive ros; then echo "native ROS exited:"; stack_logs; exit 1; fi
     sleep 1
   done
-  echo "stack did not come up; last log lines:"; "$ROOT/stack" logs 30; exit 1
+  echo "stack did not come up; last log lines:"; stack_logs
+  if [ "$NATIVE" = 1 ] && grep -q "Waiting for data on 'robot_description'" "$RUN/ros.out" \
+     && ! grep -q "Loaded hardware" "$RUN/ros.out"; then
+    echo "ros2_control_node never received /robot_description (see docs/native-macos.md, known issues)."
+    echo "Run ./rebot down --native and start again."
+  fi
+  exit 1
 }
 
 case "${1:-}" in
   up)
     HW="${2:-sim}"
-    [ "${3:-}" = --rviz ] && export REBOT_RVIZ=true
+    [ "$NATIVE" = 1 ] && check_native
     case "$HW" in
-      real|sim) start_driver "$HW"; "$ROOT/stack" up driver >/dev/null ;;
-      mock) "$ROOT/stack" up mock >/dev/null ;;
-      *) echo "usage: $0 up [real|sim|mock] [--rviz]"; exit 2 ;;
+      real|sim) start_driver "$HW"; stack_up driver ;;
+      mock) stack_up mock ;;
+      *) echo "usage: $0 up [real|sim|mock] [--rviz] [--native]"; exit 2 ;;
     esac
     start_bridge
     echo "waiting for ROS stack..."; wait_stack
     cat <<EOF
-ready ($HW)
-$([ "${REBOT_RVIZ:-}" = true ] && echo "  RViz:     http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote" || echo "  3D view:  Foxglove ws://127.0.0.1:8765 (or ./rebot up $HW --rviz)")
-  MCP:      http://127.0.0.1:8081/mcp     (claude mcp add --transport http rebot http://127.0.0.1:8081/mcp)
+ready ($HW$([ "$NATIVE" = 1 ] && echo ", native"))
+$([ "${REBOT_RVIZ:-}" = true ] && [ "$NATIVE" = 0 ] && echo "  RViz:     http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote" || echo "  3D view:  Foxglove ws://127.0.0.1:$FOXGLOVE_PORT")
+  MCP:      http://127.0.0.1:$MCP_PORT/mcp     (claude mcp add --transport http rebot http://127.0.0.1:$MCP_PORT/mcp)
   gamepad:  hold Start 1 s to enable, LB+A for ready pose, hold LB to move, hold Back 1 s to park
 EOF
     ;;
@@ -94,7 +191,7 @@ EOF
       fi
     fi
     alive gamepad && kill "$(cat "$RUN/gamepad.pid")" || true
-    "$ROOT/stack" down >/dev/null 2>&1 || true
+    stack_down
     if alive driver; then
       kill -TERM "$(cat "$RUN/driver.pid")"
       for _ in $(seq 75); do alive driver || break; sleep 0.2; done
@@ -108,10 +205,14 @@ EOF
     ;;
   status)
     echo "driver:  $(alive driver && mode || echo stopped)"
-    s=$(docker inspect -f '{{.State.Status}}' rebot-ros 2>/dev/null | head -1 || true); echo "stack:   ${s:-stopped}"
+    if [ "$NATIVE" = 1 ]; then
+      echo "stack:   $(alive ros && echo "running (native, pid $(cat "$RUN/ros.pid"))" || echo stopped)"
+    else
+      s=$(docker inspect -f '{{.State.Status}}' rebot-ros 2>/dev/null | head -1 || true); echo "stack:   ${s:-stopped}"
+    fi
     echo "gamepad: $(alive gamepad && tail -1 "$RUN/gamepad.out" || echo stopped)"
     ;;
   touch-table)
     shift; "$PY" "$ROOT/host/tools/touch_table.py" "$@" ;;
-  *) echo "usage: $0 up [real|sim|mock] | down | status | touch-table"; exit 2 ;;
+  *) echo "usage: $0 up [real|sim|mock] [--native] | down [--native] | status [--native] | touch-table"; exit 2 ;;
 esac

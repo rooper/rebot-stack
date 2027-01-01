@@ -1,0 +1,48 @@
+# Native ROS 2 Jazzy for the reBot stack (RoboStack). Same packages as docker/Dockerfile, minus RViz/VNC.
+#   pixi install      then   ./rebot up sim --native   (builds ws/ on first run; see docs/native-macos.md)
+[workspace]
+name = "rebot-stack"
+channels = ["robostack-jazzy", "conda-forge"]
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+
+[dependencies]
+python = "3.12.*"
+ros-jazzy-ros-base = "*"
+ros-jazzy-moveit = "*"
+ros-jazzy-moveit-servo = "*"
+ros-jazzy-moveit-py = "*"
+ros-jazzy-ros2-control = "*"
+ros-jazzy-ros2-controllers = "*"
+ros-jazzy-controller-manager = "*"
+ros-jazzy-rosbridge-suite = "*"
+ros-jazzy-foxglove-bridge = "*"
+ros-jazzy-xacro = "*"
+ros-jazzy-robot-state-publisher = "*"
+ros-jazzy-joint-state-publisher = "*"
+ros-jazzy-pinocchio = "*"
+ros-jazzy-launch-testing-ament-cmake = "*"
+numpy = "*"
+pytest = "<9"   # launch_testing's pytest plugin uses the `path` hook argument pytest 9 removed
+# setuptools 80 dropped `setup.py develop --editable`, which colcon --symlink-install uses
+setuptools = "<80"
+# build tools
+colcon-common-extensions = "*"
+cmake = "*"
+make = "*"
+pkg-config = "*"
+compilers = "*"
+
+[pypi-dependencies]
+mcp = ">=2"            # MCP server (rebot_mcp) and tests
+roslibpy = "*"         # tests
+motorbridge = "==0.6.1"  # host driver, real arm
+pygame-ce = "*"        # gamepad bridge
+
+# macOS: Fast DDS over shared memory only: no network sockets, so nothing leaves the Mac. With the
+# default transports and ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST, ros2_control_node intermittently
+# never received /robot_description (2 of 5 starts); SHM-only with default discovery: 5 of 5.
+[target.osx-arm64.activation.env]
+FASTDDS_BUILTIN_TRANSPORTS = "SHM"
+
+[tasks]
+build = { cmd = "colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release", cwd = "ws" }

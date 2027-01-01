@@ -24,11 +24,13 @@ TOOLS = ("gripper", "phone")
 PHONE_ARGS = {"phone_box": "REBOT_PHONE_BOX", "phone_box_pose": "REBOT_PHONE_BOX_POSE", "phone_tcp": "REBOT_PHONE_TCP"}
 
 
-def moveit_config(hardware, driver_host, tool, tool_args):
+def moveit_config(hardware, driver_host, driver_udp_port, driver_http_port, tool, tool_args):
     desc = os.path.join(get_package_share_directory("rebot_b601_description"), "urdf", "rebot_b601.urdf.xacro")
     mc = (
         MoveItConfigsBuilder("ReBot_Arm_DM", package_name="rebot_b601_moveit_config")
         .robot_description(file_path=desc, mappings={"hardware": hardware, "driver_host": driver_host,
+                                                     "driver_udp_port": driver_udp_port,
+                                                     "driver_http_port": driver_http_port,
                                                      "tool": tool, **tool_args})
         .robot_description_semantic(file_path="config/rebot_b601.srdf.xacro", mappings={"tool": tool})
         .robot_description_kinematics(file_path="config/kinematics.yaml")
@@ -60,7 +62,8 @@ def launch_setup(context):
         if missing:
             raise RuntimeError(f"tool phone needs its measured geometry: set {', '.join(missing)} in site.env "
                                "(see site.env.example)")
-    mc = moveit_config(hardware, driver_host, tool, tool_args)
+    udp, http, bind = lc("driver_udp_port"), lc("driver_http_port"), lc("bind")
+    mc = moveit_config(hardware, driver_host, udp, http, tool, tool_args)
     teleop_tool = {}
     if tool == "phone":     # the holder's lowest point, pointing down, for the gamepad's table stop
         num = lambda k: [float(v) for v in tool_args[k].split()]
@@ -89,7 +92,7 @@ def launch_setup(context):
                  mc.joint_limits, {"update_period": 0.01, "planning_group_name": "arm"}],
              output="log"),
         Node(package="rebot_b601_bringup", executable="manager", respawn=True, respawn_delay=1.0,
-             parameters=[{"hardware": hardware, "driver_url": f"http://{driver_host}:7700", "tool": tool}],
+             parameters=[{"hardware": hardware, "driver_url": f"http://{driver_host}:{http}", "tool": tool}],
              output="screen"),
         Node(package="rebot_b601_bringup", executable="joy_teleop", respawn=True, respawn_delay=1.0,
              parameters=[{"table_z": float(lc("table_z")), "tool": tool, **teleop_tool}], output="screen"),
@@ -97,14 +100,14 @@ def launch_setup(context):
     if lc("web") == "true":
         nodes += [
             Node(package="rosbridge_server", executable="rosbridge_websocket",
-                 parameters=[{"port": 9090, "address": "0.0.0.0"}], output="log"),
+                 parameters=[{"port": int(lc("rosbridge_port")), "address": bind}], output="log"),
             Node(package="foxglove_bridge", executable="foxglove_bridge",
-                 parameters=[{"port": 8765, "address": "0.0.0.0"}], output="log"),
+                 parameters=[{"port": int(lc("foxglove_port")), "address": bind}], output="log"),
         ]
     if lc("mcp") == "true":
         nodes.append(TimerAction(period=3.0, actions=[
             Node(package="rebot_mcp", executable="rebot_mcp", output="screen", respawn=True, respawn_delay=2.0,
-                 parameters=[{"hardware": hardware, "port": 8081, "floor_z": float(lc("table_z")), "tool": tool,
+                 parameters=[{"hardware": hardware, "port": int(lc("mcp_port")), "bind": bind, "floor_z": float(lc("table_z")), "tool": tool,
                                          "audit_log": os.path.join(lc("audit_dir"), "mcp_audit.jsonl")}])]))
     if lc("rviz") == "true":
         nodes.append(Node(package="rviz2", executable="rviz2", output="log",
@@ -119,6 +122,13 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("hardware", default_value="mock", description="mock | driver"),
         DeclareLaunchArgument("driver_host", default_value="host.docker.internal"),
+        DeclareLaunchArgument("driver_udp_port", default_value="7701"),
+        DeclareLaunchArgument("driver_http_port", default_value="7700"),
+        DeclareLaunchArgument("rosbridge_port", default_value="9090"),
+        DeclareLaunchArgument("foxglove_port", default_value="8765"),
+        DeclareLaunchArgument("mcp_port", default_value="8081"),
+        DeclareLaunchArgument("bind", default_value="0.0.0.0",
+                              description="address for rosbridge, foxglove and MCP (0.0.0.0 in Docker, 127.0.0.1 native)"),
         DeclareLaunchArgument("rviz", default_value="false"),
         DeclareLaunchArgument("web", default_value="true"),
         DeclareLaunchArgument("mcp", default_value="true"),

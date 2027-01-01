@@ -343,6 +343,7 @@ def main(argv=None):
     arm = ArmClient()
     hardware = arm.declare_parameter("hardware", "mock").value
     port = arm.declare_parameter("port", 8081).value
+    bind = arm.declare_parameter("bind", "0.0.0.0").value
     floor_z = arm.declare_parameter("floor_z", 0.0).value
     end_tool = arm.declare_parameter("tool", "gripper").value
     policy = build_policy(arm)
@@ -374,7 +375,7 @@ def main(argv=None):
                                     allowed_origins=[f"http://127.0.0.1:{port}", f"http://localhost:{port}"])
     arm.get_logger().info(f"MCP server on http://127.0.0.1:{port}/mcp ({hardware})")
     try:
-        anyio.run(lambda: srv.run_streamable_http_async(host="0.0.0.0", port=port, transport_security=sec))
+        anyio.run(lambda: srv.run_streamable_http_async(host=bind, port=port, transport_security=sec))
     except KeyboardInterrupt:
         pass
     finally:

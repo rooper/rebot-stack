@@ -29,7 +29,7 @@ def call(tool, **a):
 
 def driver_state():
     try:
-        with urllib.request.urlopen("http://127.0.0.1:7700/state", timeout=1) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{os.environ.get('REBOT_DRIVER_HTTP_PORT', '7700')}/state", timeout=1) as r:
             return json.loads(r.read())
     except OSError:
         return None

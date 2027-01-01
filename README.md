@@ -24,6 +24,7 @@ The driver runs natively because Docker on macOS can't reach USB fast enough (se
 ./rebot down         # parks the arm (home, then torque off), then stops everything
 ```
 
+- No Docker on an Apple Silicon Mac: `pixi install && ./rebot up sim --native` ([docs/native-macos.md](docs/native-macos.md))
 - RViz: `./rebot up real --rviz`, then http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote (off by default: ~2 CPU cores)
 - USB-CAN adapter: found automatically; with several USB serial devices set `REBOT_PORT=/dev/...`
 - Per-setup values (table height, fitted tool): `cp site.env.example site.env`, or `./rebot touch-table`
