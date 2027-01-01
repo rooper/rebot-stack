@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- macOS native stack: Cyclone DDS on loopback only (nothing leaves the Mac), see docs/native-macos.md.
+<!-- The stack's DDS (Docker and native): Cyclone on loopback only, see docs/native-macos.md (DDS).
      MaxMessageSize 8 KB: macOS caps a UDP datagram at 9216 bytes (net.inet.udp.maxdgram), and the
      default (~14.7 KB) made large messages such as the 25 KB /robot_description fail to send. -->
 <CycloneDDS xmlns="https://cdds.io/config">
@@ -15,7 +15,9 @@
       <Peers><Peer address="127.0.0.1"/></Peers>
     </Discovery>
     <Internal>
-      <SocketReceiveBufferSize min="4MB"/>
+      <!-- ask for 4 MB (macOS grants it; bursts overflowed its default); Linux caps it at
+           net.core.rmem_max, which is enough there -->
+      <SocketReceiveBufferSize max="4MB"/>
     </Internal>
   </Domain>
 </CycloneDDS>

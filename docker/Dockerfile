@@ -13,6 +13,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # motorbridge (C ABI used by rebot_hardware) and the MCP SDK for the agent server.
 RUN pip3 install --break-system-packages --no-cache-dir --ignore-installed typing_extensions motorbridge==0.6.1 "mcp>=1.10" roslibpy \
  && python3 -c "import motorbridge, pathlib; p = pathlib.Path(motorbridge.__file__).parent / 'lib'; print([x.name for x in p.iterdir()])"
+# Cyclone DDS: the stack's DDS on every platform (see docs/native-macos.md, DDS)
+RUN apt-get update && apt-get install -y --no-install-recommends ros-jazzy-rmw-cyclonedds-cpp \
+    && rm -rf /var/lib/apt/lists/*
 RUN echo "source /opt/ros/jazzy/setup.bash" >> /root/.bashrc \
  && echo "[ -f /ws/install/setup.bash ] && source /ws/install/setup.bash" >> /root/.bashrc
 WORKDIR /ws

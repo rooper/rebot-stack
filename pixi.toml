@@ -39,12 +39,12 @@ roslibpy = "*"         # tests
 motorbridge = "==0.6.1"  # host driver, real arm
 pygame-ce = "*"        # gamepad bridge
 
-# macOS: Cyclone DDS on loopback, 8 KB messages (native/cyclonedds.xml). Not Fast DDS 2.14: on macOS
+# macOS: Cyclone DDS on loopback, 8 KB messages (dds/cyclonedds.xml). Not Fast DDS 2.14: on macOS
 # its discovery deadlocks when many nodes start at once (a node then never answers services or
 # never gets /robot_description), and its shared memory leaves segments that hang later starts.
 [target.osx-arm64.activation.env]
 RMW_IMPLEMENTATION = "rmw_cyclonedds_cpp"
-CYCLONEDDS_URI = "file://$PIXI_PROJECT_ROOT/native/cyclonedds.xml"
+CYCLONEDDS_URI = "file://$PIXI_PROJECT_ROOT/dds/cyclonedds.xml"
 
 [tasks]
 # own build/install dirs, so a checkout can also run the Docker stack (which builds ws/build, ws/install)
