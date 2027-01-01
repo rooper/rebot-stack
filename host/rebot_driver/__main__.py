@@ -20,6 +20,21 @@ from .driver import Driver, Mode
 from .server import UdpServer, make_http
 
 
+def resolve_port(port, transport):
+    """'auto' (the default) finds the USB-CAN adapter: the one USB serial device on this machine.
+    None or several is an error that lists what was found; pass --port or set REBOT_PORT then."""
+    if transport != "dm_serial" or port not in (None, "", "auto"):
+        return port
+    import glob
+    found = sorted(glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/ttyACM*"))
+    if len(found) == 1:
+        return found[0]
+    if not found:
+        raise SystemExit("no USB-CAN adapter found (no /dev/cu.usbmodem* or /dev/ttyACM*): is it plugged in? "
+                         "Or pass --port / set REBOT_PORT.")
+    raise SystemExit(f"several USB serial devices {found}: pass --port or set REBOT_PORT to the arm's adapter")
+
+
 def build(cfg, sim=False, sim_init=None, port=None):
     gravity = None
     if cfg.urdf:
@@ -33,7 +48,8 @@ def build(cfg, sim=False, sim_init=None, port=None):
         backend = SimBackend(cfg.joints, sim_grav, init, motor_timeout_s=cfg.safety.motor_can_timeout_s,
                              contacts=cfg.sim_contacts)
     else:
-        backend = MotorbridgeBackend(cfg.joints, port or cfg.port, cfg.transport,
+        backend = MotorbridgeBackend(cfg.joints, resolve_port(port or os.environ.get("REBOT_PORT") or cfg.port,
+                                                             cfg.transport), cfg.transport,
                                      can_timeout_s=cfg.safety.motor_can_timeout_s)
     return backend, gravity
 

@@ -24,7 +24,9 @@ The driver runs natively because Docker on macOS can't reach USB fast enough (se
 ./rebot down         # parks the arm (home, then torque off), then stops everything
 ```
 
-- RViz: http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote
+- RViz: `./rebot up real --rviz`, then http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote (off by default: ~2 CPU cores)
+- USB-CAN adapter: found automatically; with several USB serial devices set `REBOT_PORT=/dev/...`
+- Per-setup values (table height): `cp site.env.example site.env`, or `./rebot touch-table`
 - Agents: `claude mcp add --transport http rebot http://127.0.0.1:8081/mcp`
 - Logs: `host/logs/` (driver events, `run/*.out`) and `logs/` (ROS, MCP audit)
 

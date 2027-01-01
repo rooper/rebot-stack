@@ -1,7 +1,7 @@
 # reBot Arm B601-DM, Damiao motors via the Damiao USB-CAN serial bridge.
 robot: reBot-B601-DM
 transport: dm_serial
-port: /dev/cu.usbmodem00000000050C1   # override with --port
+port: auto          # the one USB serial device (/dev/cu.usbmodem*, /dev/ttyACM*); or --port / REBOT_PORT
 rate_hz: 250
 urdf: ../urdf/ReBot_Arm_DM.urdf          # relative to this file; used for gravity compensation
 
