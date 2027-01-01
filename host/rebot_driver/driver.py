@@ -184,7 +184,10 @@ class Driver:
             self.cycle_ms.append(el * 1000)
             t_next += self.dt
             slack = t_next - self.clock()
-            if slack < -5 * self.dt:  # badly late: resync instead of bursting
+            if slack < -0.5 * self.dt:
+                # late: resync instead of running the missed cycles back to back. A burst advances the
+                # target several cycles within ~1 ms, a step the stiff gains turn into a torque spike;
+                # after a resync the tracker catches up on the goal smoothly within its accel limit.
                 self.overruns += 1
                 t_next = self.clock()
             elif slack > 0:
