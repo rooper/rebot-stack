@@ -26,7 +26,8 @@ The driver runs natively because Docker on macOS can't reach USB fast enough (se
 
 - RViz: `./rebot up real --rviz`, then http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote (off by default: ~2 CPU cores)
 - USB-CAN adapter: found automatically; with several USB serial devices set `REBOT_PORT=/dev/...`
-- Per-setup values (table height): `cp site.env.example site.env`, or `./rebot touch-table`
+- Per-setup values (table height, fitted tool): `cp site.env.example site.env`, or `./rebot touch-table`
+- End tool: `REBOT_TOOL=gripper` (default) or `phone` (phone holder, no gripper motor; needs its measured geometry) in `site.env`
 - Agents: `claude mcp add --transport http rebot http://127.0.0.1:8081/mcp`
 - Logs: `host/logs/` (driver events, `run/*.out`) and `logs/` (ROS, MCP audit)
 

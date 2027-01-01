@@ -1,50 +1,100 @@
 <?xml version="1.0"?>
 <!-- reBot Arm B601-DM with ros2_control.
      hardware:=mock  simulated joints (mock_components/GenericSystem), no driver needed
-     hardware:=driver rebot_hardware/RebotUdpSystem, talks to rebot-driver on the host (real arm or its simulator) -->
+     hardware:=driver rebot_hardware/RebotUdpSystem, talks to rebot-driver on the host (real arm or its simulator)
+     tool:=gripper   Seeed gripper with soft fingers (default)
+     tool:=phone     phone holder on the J6 flange (no gripper motor); its geometry comes from phone_* args
+     Every tool defines tool_tcp, the point the planner, Servo, the gamepad and the agent tools move. -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="ReBot_Arm_DM">
   <xacro:arg name="hardware" default="mock"/>
   <xacro:arg name="driver_host" default="host.docker.internal"/>
   <xacro:arg name="driver_udp_port" default="7701"/>
+  <xacro:arg name="tool" default="gripper"/>
+  <xacro:property name="tool" value="$(arg tool)"/>
 
-  <xacro:include filename="$(find rebot_b601_description)/urdf/ReBot_Arm_DM.urdf"/>
+  <xacro:include filename="$(find rebot_b601_description)/urdf/ReBot_Arm_DM.urdf.xacro"/>
   <xacro:include filename="$(find rebot_b601_description)/urdf/rebot_b601.ros2_control.xacro"/>
 
-  <!-- Fitted fingers: reBot Soft Gripper (Seeed SKU 100009143, 93 x 34 x 30 mm). Its tips reach
-       finger_ext past the stock finger tips (fitted against the table 2026-12-26) (x = 0 in the finger links), modelled as a box on each
-       finger so collision checks and the table stop use the real tips. Stock fingers: finger_ext 0. -->
-  <xacro:arg name="finger_ext" default="0.045"/>
-  <xacro:property name="ext" value="$(arg finger_ext)"/>
-  <xacro:macro name="soft_tip" params="side sy">
-    <link name="soft_tip_${side}">
-      <visual>
-        <origin xyz="${ext/2} ${sy*0.006} 0" rpy="0 0 0"/>
-        <geometry><box size="${ext} 0.012 0.030"/></geometry>
-        <material name="gripper_finger_black"/>
-      </visual>
-      <collision>
-        <origin xyz="${ext/2} ${sy*0.006} 0" rpy="0 0 0"/>
-        <geometry><box size="${ext} 0.012 0.030"/></geometry>
-      </collision>
-    </link>
-    <joint name="soft_tip_${side}_joint" type="fixed">
-      <parent link="finger_${side}_link"/>
-      <child link="soft_tip_${side}"/>
+  <xacro:if value="${tool == 'gripper'}">
+    <!-- Fitted fingers: reBot Soft Gripper (Seeed SKU 100009143, 93 x 34 x 30 mm). Its tips reach
+         finger_ext past the stock finger tips (fitted against the table 2026-12-26) (x = 0 in the finger
+         links), modelled as a box on each finger so collision checks and the table stop use the real tips.
+         Stock fingers: finger_ext 0. -->
+    <xacro:arg name="finger_ext" default="0.045"/>
+    <xacro:property name="ext" value="$(arg finger_ext)"/>
+    <xacro:macro name="soft_tip" params="side sy">
+      <link name="soft_tip_${side}">
+        <visual>
+          <origin xyz="${ext/2} ${sy*0.006} 0" rpy="0 0 0"/>
+          <geometry><box size="${ext} 0.012 0.030"/></geometry>
+          <material name="gripper_finger_black"/>
+        </visual>
+        <collision>
+          <origin xyz="${ext/2} ${sy*0.006} 0" rpy="0 0 0"/>
+          <geometry><box size="${ext} 0.012 0.030"/></geometry>
+        </collision>
+      </link>
+      <joint name="soft_tip_${side}_joint" type="fixed">
+        <parent link="finger_${side}_link"/>
+        <child link="soft_tip_${side}"/>
+      </joint>
+    </xacro:macro>
+    <xacro:if value="${ext > 0}">
+      <xacro:soft_tip side="left" sy="1"/>
+      <xacro:soft_tip side="right" sy="-1"/>
+    </xacro:if>
+
+    <!-- Tool centre point between the fingertips, 15 mm back from the tips; +Z is the approach direction. -->
+    <link name="tool_tcp"/>
+    <joint name="tool_tcp_joint" type="fixed">
+      <origin xyz="${ext - 0.015} 0 0" rpy="0 1.5708 0"/>
+      <parent link="end_link"/>
+      <child link="tool_tcp"/>
     </joint>
-  </xacro:macro>
-  <xacro:if value="${ext > 0}">
-    <xacro:soft_tip side="left" sy="1"/>
-    <xacro:soft_tip side="right" sy="-1"/>
+    <link name="gripper_tcp"/>   <!-- old name of tool_tcp, kept for scripts -->
+    <joint name="gripper_tcp_joint" type="fixed">
+      <parent link="tool_tcp"/>
+      <child link="gripper_tcp"/>
+    </joint>
   </xacro:if>
 
-  <!-- Tool centre point between the fingertips, 15 mm back from the tips; +Z is the approach direction. -->
-  <link name="gripper_tcp"/>
-  <joint name="gripper_tcp_joint" type="fixed">
-    <origin xyz="${ext - 0.015} 0 0" rpy="0 1.5708 0"/>
-    <parent link="end_link"/>
-    <child link="gripper_tcp"/>
-  </joint>
+  <xacro:if value="${tool == 'phone'}">
+    <!-- Phone holder on the J6 flange. All poses are in link6 (z = the J6 axis, pointing out of the
+         flange), in metres and radians, and must be measured for the holder (see site.env.example).
+         phone_box: size of one box enclosing holder + phone, at phone_box_pose.
+         phone_tcp: the camera (or the point to aim); its +Z is the view direction. -->
+    <xacro:arg name="phone_box" default=""/>
+    <xacro:arg name="phone_box_pose" default=""/>
+    <xacro:arg name="phone_tcp" default=""/>
+    <xacro:property name="pb" value="${'$(arg phone_box)'.split()}"/>
+    <xacro:property name="pp" value="${'$(arg phone_box_pose)'.split()}"/>
+    <xacro:property name="pt" value="${'$(arg phone_tcp)'.split()}"/>
+    <xacro:if value="${len(pb) != 3 or len(pp) != 6 or len(pt) != 6}">
+      <xacro:element xacro:name="${xacro.fatal('tool:=phone needs phone_box (3 numbers), phone_box_pose and phone_tcp (6 numbers each: x y z roll pitch yaw in link6)')}"/>
+    </xacro:if>
+    <link name="phone_holder">
+      <visual>
+        <origin xyz="${pp[0]} ${pp[1]} ${pp[2]}" rpy="${pp[3]} ${pp[4]} ${pp[5]}"/>
+        <geometry><box size="${pb[0]} ${pb[1]} ${pb[2]}"/></geometry>
+        <material name="matte_black"/>
+      </visual>
+      <collision>
+        <origin xyz="${pp[0]} ${pp[1]} ${pp[2]}" rpy="${pp[3]} ${pp[4]} ${pp[5]}"/>
+        <geometry><box size="${pb[0]} ${pb[1]} ${pb[2]}"/></geometry>
+      </collision>
+    </link>
+    <joint name="phone_holder_joint" type="fixed">
+      <parent link="link6"/>
+      <child link="phone_holder"/>
+    </joint>
+    <link name="tool_tcp"/>
+    <joint name="tool_tcp_joint" type="fixed">
+      <origin xyz="${pt[0]} ${pt[1]} ${pt[2]}" rpy="${pt[3]} ${pt[4]} ${pt[5]}"/>
+      <parent link="link6"/>
+      <child link="tool_tcp"/>
+    </joint>
+  </xacro:if>
 
   <xacro:rebot_b601_ros2_control hardware="$(arg hardware)" driver_host="$(arg driver_host)"
-                                 driver_udp_port="$(arg driver_udp_port)"/>
+                                 driver_udp_port="$(arg driver_udp_port)" tool="${tool}"/>
 </robot>

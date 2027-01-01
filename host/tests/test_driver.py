@@ -541,3 +541,26 @@ def test_timed_playback_removes_delivery_jitter(rig):
     assert max(errs) < 0.04, max(errs)   # playback delay, plus up to ~25 ms while the clock estimate settles
     # ... and is several times smoother than playing each setpoint on arrival
     assert rough_new < 0.6 * rough_old, (rough_new, rough_old)
+
+
+def test_phone_tool_no_gripper_motor_and_holds():
+    """The phone holder replaces the gripper and its motor: the driver must not expect motor 7, and
+    the gravity model (gripper removed, phone added) must hold the arm out in the air."""
+    cfg = config.load(CFG, tool="phone")
+    assert "finger_left" not in cfg.names and cfg.park_rest == {}
+    backend, gravity = build(cfg, sim=True)
+    d = Driver(cfg, backend, gravity)
+    d.start()
+    try:
+        assert wait(lambda: d.comm_ok and d.have_feedback, 2)
+        active(d)
+        pose(d, joint2=-1.2, joint3=-1.0)      # unfold first: folded, the forearm blocks J4
+        pose(d, joint4=1.0)
+        time.sleep(1.0)
+        assert d.mode == Mode.ACTIVE
+        assert all(abs(d.target[i] - d.meas[i]) < 0.01 for i in range(d.n)), (d.target, d.meas)
+        with pytest.raises(ValueError):
+            config.load(CFG, tool="spatula")
+    finally:
+        d.stop_loop()
+        backend.close()

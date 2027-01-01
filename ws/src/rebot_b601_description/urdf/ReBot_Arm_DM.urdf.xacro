@@ -1,5 +1,5 @@
 ﻿<?xml version='1.0' encoding='utf-8'?>
-<robot name="ReBot_Arm_DM">
+<robot name="ReBot_Arm_DM" xmlns:xacro="http://www.ros.org/wiki/xacro">
   <material name="gripper_finger_black">
     <color rgba="0.066667 0.074510 0.070588 1" />
   </material>
@@ -329,6 +329,8 @@
     <axis xyz="0 0 1" />
     <limit lower="-3.14" upper="3.14" effort="7" velocity="200" />
   </joint>
+  <!-- Seeed gripper (end_link, fingers): only when it is fitted (tool:=gripper) -->
+  <xacro:if value="${tool == 'gripper'}">
   <link name="end_link">
     <!-- The legacy 0.500 kg included both fingers. This residual preserves the
          assembly mass, center of mass, and inertia at zero finger travel. -->
@@ -472,4 +474,5 @@
     <limit lower="-0.05" upper="0" effort="8" velocity="0.08" />
     <mimic joint="finger_left" multiplier="-1" offset="0" />
   </joint>
+  </xacro:if>
 </robot>

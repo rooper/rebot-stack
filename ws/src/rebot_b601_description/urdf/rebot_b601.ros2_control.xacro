@@ -10,7 +10,7 @@
     </joint>
   </xacro:macro>
 
-  <xacro:macro name="rebot_b601_ros2_control" params="hardware driver_host driver_udp_port">
+  <xacro:macro name="rebot_b601_ros2_control" params="hardware driver_host driver_udp_port tool:=gripper">
     <ros2_control name="RebotB601" type="system">
       <hardware>
         <xacro:if value="${hardware == 'mock'}">
@@ -31,7 +31,9 @@
       <xacro:rebot_joint name="joint4"/>
       <xacro:rebot_joint name="joint5"/>
       <xacro:rebot_joint name="joint6"/>
-      <xacro:rebot_joint name="finger_left"/>
+      <xacro:if value="${tool == 'gripper'}">
+        <xacro:rebot_joint name="finger_left"/>
+      </xacro:if>
     </ros2_control>
   </xacro:macro>
 </robot>

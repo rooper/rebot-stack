@@ -17,14 +17,20 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_param_builder import ParameterBuilder
 from moveit_configs_utils import MoveItConfigsBuilder
+from rebot_b601_bringup.teleop_math import reach_beyond_tcp
 
 
-def moveit_config(hardware, driver_host):
+TOOLS = ("gripper", "phone")
+PHONE_ARGS = {"phone_box": "REBOT_PHONE_BOX", "phone_box_pose": "REBOT_PHONE_BOX_POSE", "phone_tcp": "REBOT_PHONE_TCP"}
+
+
+def moveit_config(hardware, driver_host, tool, tool_args):
     desc = os.path.join(get_package_share_directory("rebot_b601_description"), "urdf", "rebot_b601.urdf.xacro")
-    return (
+    mc = (
         MoveItConfigsBuilder("ReBot_Arm_DM", package_name="rebot_b601_moveit_config")
-        .robot_description(file_path=desc, mappings={"hardware": hardware, "driver_host": driver_host})
-        .robot_description_semantic(file_path="config/rebot_b601.srdf")
+        .robot_description(file_path=desc, mappings={"hardware": hardware, "driver_host": driver_host,
+                                                     "tool": tool, **tool_args})
+        .robot_description_semantic(file_path="config/rebot_b601.srdf.xacro", mappings={"tool": tool})
         .robot_description_kinematics(file_path="config/kinematics.yaml")
         .joint_limits(file_path="config/joint_limits.yaml")
         .trajectory_execution(file_path="config/moveit_controllers.yaml")
@@ -33,14 +39,32 @@ def moveit_config(hardware, driver_host):
         .planning_scene_monitor(publish_robot_description=True, publish_robot_description_semantic=True)
         .to_moveit_configs()
     )
+    if tool != "gripper":      # no gripper controller to execute on
+        scm = mc.trajectory_execution["moveit_simple_controller_manager"]
+        scm["controller_names"] = [c for c in scm["controller_names"] if c != "gripper_controller"]
+        scm.pop("gripper_controller", None)
+    return mc
 
 
 def launch_setup(context):
     lc = lambda k: LaunchConfiguration(k).perform(context)
-    hardware, driver_host = lc("hardware"), lc("driver_host")
+    hardware, driver_host, tool = lc("hardware"), lc("driver_host"), lc("tool")
     if hardware not in ("mock", "driver"):
         raise RuntimeError(f"hardware must be mock or driver, got {hardware}")
-    mc = moveit_config(hardware, driver_host)
+    if tool not in TOOLS:
+        raise RuntimeError(f"tool must be one of {TOOLS}, got {tool!r} (REBOT_TOOL)")
+    tool_args = {}
+    if tool == "phone":
+        tool_args = {k: lc(k) for k in PHONE_ARGS}
+        missing = [PHONE_ARGS[k] for k, v in tool_args.items() if not v.strip()]
+        if missing:
+            raise RuntimeError(f"tool phone needs its measured geometry: set {', '.join(missing)} in site.env "
+                               "(see site.env.example)")
+    mc = moveit_config(hardware, driver_host, tool, tool_args)
+    teleop_tool = {}
+    if tool == "phone":     # the holder's lowest point, pointing down, for the gamepad's table stop
+        num = lambda k: [float(v) for v in tool_args[k].split()]
+        teleop_tool["tip_below_tcp"] = reach_beyond_tcp(num("phone_tcp"), num("phone_box"), num("phone_box_pose"))
     mshare = get_package_share_directory("rebot_b601_moveit_config")
     controllers = os.path.join(mshare, "config", "ros2_controllers.yaml")
     nodes = [
@@ -52,8 +76,9 @@ def launch_setup(context):
              parameters=[controllers], remappings=[("~/robot_description", "/robot_description")],
              output="screen"),
         Node(package="controller_manager", executable="spawner",
-             arguments=["joint_state_broadcaster", "arm_controller", "gripper_controller",
-                        "--controller-manager-timeout", "60"], output="screen"),
+             arguments=["joint_state_broadcaster", "arm_controller"]
+                       + (["gripper_controller"] if tool == "gripper" else [])
+                       + ["--controller-manager-timeout", "60"], output="screen"),
         # respawn: move_group segfaulted (exit -11) on 2026-12-26 under rapid overlapping goals
         Node(package="moveit_ros_move_group", executable="move_group", respawn=True, respawn_delay=2.0,
              parameters=[mc.to_dict(), {"publish_robot_description_semantic": True}], output="log"),
@@ -64,9 +89,10 @@ def launch_setup(context):
                  mc.joint_limits, {"update_period": 0.01, "planning_group_name": "arm"}],
              output="log"),
         Node(package="rebot_b601_bringup", executable="manager", respawn=True, respawn_delay=1.0,
-             parameters=[{"hardware": hardware, "driver_url": f"http://{driver_host}:7700"}], output="screen"),
+             parameters=[{"hardware": hardware, "driver_url": f"http://{driver_host}:7700", "tool": tool}],
+             output="screen"),
         Node(package="rebot_b601_bringup", executable="joy_teleop", respawn=True, respawn_delay=1.0,
-             parameters=[{"table_z": float(lc("table_z"))}], output="screen"),
+             parameters=[{"table_z": float(lc("table_z")), "tool": tool, **teleop_tool}], output="screen"),
     ]
     if lc("web") == "true":
         nodes += [
@@ -78,7 +104,7 @@ def launch_setup(context):
     if lc("mcp") == "true":
         nodes.append(TimerAction(period=3.0, actions=[
             Node(package="rebot_mcp", executable="rebot_mcp", output="screen", respawn=True, respawn_delay=2.0,
-                 parameters=[{"hardware": hardware, "port": 8081, "floor_z": float(lc("table_z")),
+                 parameters=[{"hardware": hardware, "port": 8081, "floor_z": float(lc("table_z")), "tool": tool,
                                          "audit_log": os.path.join(lc("audit_dir"), "mcp_audit.jsonl")}])]))
     if lc("rviz") == "true":
         nodes.append(Node(package="rviz2", executable="rviz2", output="log",
@@ -100,5 +126,8 @@ def generate_launch_description():
                               description="table surface height in base_link (m); the planner's floor and "
                                           "the gamepad table stop use it"),
         DeclareLaunchArgument("audit_dir", default_value=os.path.expanduser("~/.ros")),
+        DeclareLaunchArgument("tool", default_value=os.environ.get("REBOT_TOOL", "gripper"),
+                              description="end tool on the J6 flange: gripper | phone"),
+        *[DeclareLaunchArgument(k, default_value=os.environ.get(e, "")) for k, e in PHONE_ARGS.items()],
         OpaqueFunction(function=launch_setup),
     ])

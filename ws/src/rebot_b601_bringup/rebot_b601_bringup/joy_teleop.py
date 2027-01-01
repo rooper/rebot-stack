@@ -46,7 +46,8 @@ A, B, X, Y, LB, RB, BACK, START = 0, 1, 2, 3, 4, 5, 6, 7
 UP, DOWN, LEFT, RIGHT = 11, 12, 13, 14
 
 
-from .teleop_math import GRIP_OPEN, TIP_BELOW_TCP, StickFilter, expo, quat_to_zaxis, top_down_twist  # noqa: E402
+from .teleop_math import (GRIP_OPEN, TABLE_STOP, TIP_BELOW_TCP, StickFilter, envelope_point, expo,  # noqa: E402
+                          quat_to_zaxis, top_down_twist)
 
 RATE_HZ = 100.0        # jog commands go out on this fixed clock, not at the gamepad's irregular rate
 RELEASE_TAU = 0.02     # s per filter stage after LB is let go: dead-man stops within ~0.1 s
@@ -65,7 +66,16 @@ class JoyTeleop(Node):
         self.ang = self.declare_parameter("max_angular", 0.8).value      # rad/s
         self.grip_speed = self.declare_parameter("gripper_speed", 0.04).value  # m/s
         self.base = self.declare_parameter("base_frame", "base_link").value
-        self.tool = self.declare_parameter("tool_frame", "gripper_tcp").value
+        self.tool = self.declare_parameter("tool_frame", "tool_tcp").value
+        self.has_gripper = self.declare_parameter("tool", "gripper").value == "gripper"
+        # how far the tool's lowest point sits below tool_tcp when it points down (table stop):
+        # the gripper's fingertips 15 mm; the phone's camera face is its lowest point
+        self.tip_below = self.declare_parameter("tip_below_tcp", TIP_BELOW_TCP if self.has_gripper else 0.0).value
+        # how far above the table that lowest point stops. The gripper's fingertips may touch the
+        # table (allowed contact), so they stop close; any other tool is collision-checked against the
+        # floor, and Servo slows every direction inside 3 cm of it (scene_collision_proximity_threshold),
+        # which would leave the tool unable to jog back up: stop it outside that zone.
+        self.table_stop = self.declare_parameter("table_stop", TABLE_STOP if self.has_gripper else 0.035).value
         self.cb = ReentrantCallbackGroup()
         self.twist_pub = self.create_publisher(TwistStamped, "/servo_node/delta_twist_cmds", 10)
         self.grip_pub = self.create_publisher(JointTrajectory, "/gripper_controller/joint_trajectory", 10)
@@ -227,7 +237,9 @@ class JoyTeleop(Node):
         if b[LB] and pressed(A):
             self.stop_twist()
             self.call("hover" if self.top_down else "ready")
-        if pressed(A) and not b[LB] and self.grip_meas is not None:
+        if pressed(A) and not b[LB] and not self.has_gripper:
+            self.say("no gripper fitted (tool: phone holder)")
+        if pressed(A) and not b[LB] and self.grip_meas is not None and self.has_gripper:
             target = 0.0 if self.grip_meas > 0.01 else GRIP_OPEN
             self.grip = None
             t = JointTrajectory()
@@ -238,7 +250,7 @@ class JoyTeleop(Node):
 
         # gripper: rate control from triggers, always available
         rate = (ax[4] - ax[5]) * self.grip_speed   # LT opens (+), RT closes (-)
-        if abs(rate) > 0.002 and self.grip_meas is not None:
+        if abs(rate) > 0.002 and self.grip_meas is not None and self.has_gripper:
             if self.grip is None:
                 self.grip = self.grip_meas
             self.grip = min(0.040, max(0.0, self.grip + rate * 0.05))
@@ -283,15 +295,18 @@ class JoyTeleop(Node):
         if self.top_down:
             try:
                 tr = self.tf.lookup_transform(self.base, self.tool, Time())
+                fl = self.tf.lookup_transform(self.base, "link6", Time())
             except Exception as e:
                 self.say(f"top-down mode needs the tool pose and cannot get it: {e}")
                 self.stop_twist()
                 return
             r, t = tr.transform.rotation, tr.transform.translation
             za = quat_to_zaxis((r.x, r.y, r.z, r.w))
-            (vx, vy, vz), (wx, wy, wz) = top_down_twist(za, t.z - self.table_z - TIP_BELOW_TCP * max(0.0, -za[2]),
+            fr, ft = fl.transform.rotation, fl.transform.translation
+            ex, ey, ez = envelope_point((ft.x, ft.y, ft.z), quat_to_zaxis((fr.x, fr.y, fr.z, fr.w)))
+            (vx, vy, vz), (wx, wy, wz) = top_down_twist(za, t.z - self.table_z - self.tip_below * max(0.0, -za[2]),
                                                         x[0], x[1], x[2], x[3], self.lin, self.ang, False,
-                                                        tcp=(t.x, t.y, t.z - self.table_z))
+                                                        tcp=(ex, ey, ez - self.table_z), table_stop=self.table_stop)
             m.header.frame_id = self.base
         else:
             vx, vy, vz = x[0] * self.lin, x[1] * self.lin, x[2] * self.lin

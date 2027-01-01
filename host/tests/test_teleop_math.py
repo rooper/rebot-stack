@@ -94,3 +94,26 @@ def test_stick_filter_is_smooth_and_stops_clean():
         f.step([0.0], 0.01)
     assert f.idle() and f.x == [0.0]                        # settles to an exact stop
     assert expo(1.0) == 1.0 and expo(-1.0) == -1.0 and abs(expo(0.5) - 0.3125) < 1e-9
+
+
+def test_envelope_point_is_the_gripper_tool_point():
+    """With the stock gripper the envelope point is its tool point (unchanged behaviour); for any
+    other tool it stays at the same place on the flange, so the envelope does not depend on the tool."""
+    flange, down = (0.25, 0.0, 0.305), (0.0, 0.0, -1.0)
+    ex, ey, ez = tm.envelope_point(flange, down)
+    assert (ex, ey) == (0.25, 0.0) and abs(ez - (0.305 - tm.ENVELOPE_POINT)) < 1e-12
+
+
+def test_reach_beyond_tcp():
+    # box spanning z 0.09..0.12 in link6, tool point at z 0.12 looking along +z: ends at the tool point
+    assert abs(tm.reach_beyond_tcp((0, 0, 0.12, 0, 0, 0), (0.08, 0.16, 0.03), (0, 0, 0.105, 0, 0, 0))) < 1e-9
+    # camera 1 cm behind the phone's far face: that face is 1 cm past it
+    assert abs(tm.reach_beyond_tcp((0, 0, 0.11, 0, 0, 0), (0.08, 0.16, 0.03), (0, 0, 0.105, 0, 0, 0)) - 0.01) < 1e-9
+    # camera looking sideways (+x in link6, pitch 90 deg): the box's half width in x, 4 cm
+    r = tm.reach_beyond_tcp((0, 0, 0.105, 0, math.pi / 2, 0), (0.08, 0.16, 0.03), (0, 0, 0.105, 0, 0, 0))
+    assert abs(r - 0.04) < 1e-9
+
+
+def test_table_stop_is_per_tool():
+    assert tw(tip=0.02, ry=-1.0)[0][2] < 0                                  # gripper stop: 4 mm
+    assert tm.top_down_twist(DOWN, 0.02, 0, 0, 0, -1.0, 0.1, 0.5, False, table_stop=0.035)[0][2] == 0

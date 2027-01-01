@@ -17,7 +17,8 @@ q0 = dict(js)
 end = time.time() + float(sys.argv[1] if len(sys.argv) > 1 else 3)
 while time.time() < end:
     m = TwistStamped(); m.header.stamp = n.get_clock().now().to_msg(); m.header.frame_id = "base_link"
-    m.twist.linear.x = 0.05; pub.publish(m)
+    ax = sys.argv[2] if len(sys.argv) > 2 else "x"                # base_link axis to jog along
+    setattr(m.twist.linear, ax, 0.05); pub.publish(m)
     rclpy.spin_once(n, timeout_sec=0.01)
 print("status:", codes)
 print("joint deltas:", {k: round(js[k] - q0.get(k, 0), 4) for k in js})

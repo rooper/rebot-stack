@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from mcp_client import Session  # noqa: E402
 
 S = Session()
+TOOL = os.environ.get("REBOT_TOOL", "gripper")    # the stack under test must run the same tool
 LB, START, BACK, B = 4, 7, 6, 1
 
 
@@ -40,7 +41,9 @@ def joy_stream(pub, secs, axes=None, buttons=()):
 
 
 def tcp():
-    return S.call("get_state")["tcp"]["xyz"]
+    st = S.call("get_state")
+    assert "tcp" in st, st
+    return st["tcp"]["xyz"]
 
 
 def test_gamepad_enable_jog_release_park():
@@ -187,7 +190,11 @@ def test_top_down_pick_flow():
         joy_stream(pub, 0.5)
         z = tcp()[2]
         print("lowest tool point z", z)
-        assert 0.015 < z < 0.026, z                            # fingertips (15 mm below) ~4 mm over the table
+        if TOOL == "gripper":
+            assert 0.015 < z < 0.026, z     # teleop table stop: fingertips (15 mm below) ~4 mm over the table
+        else:
+            assert 0.033 < z < 0.045, z     # others stop 35 mm up, outside Servo's 3 cm floor zone
+                                            # (test geometry: the holder ends at the tool point)
         assert S.call("get_state")["mode"] == "ACTIVE"
         joy_stream(pub, 1.0, axes={3: 1.0}, buttons=[LB])      # up always works from there
         joy_stream(pub, 0.5)
@@ -198,11 +205,17 @@ def test_top_down_pick_flow():
         p1 = tcp()
         assert p1[0] - p0[0] > 0.08 and abs(p1[2] - p0[2]) < 0.01, (p0, p1)
         assert tool_down_dot() > 0.995
-        w0 = S.call("get_state")["gripper_width_m"]
-        joy_stream(pub, 0.1, buttons=[0])                      # A alone: toggle the gripper
-        joy_stream(pub, 1.5)
-        w1 = S.call("get_state")["gripper_width_m"]
-        assert abs(w1 - w0) > 0.05, (w0, w1)
+        if TOOL == "gripper":
+            w0 = S.call("get_state")["gripper_width_m"]
+            joy_stream(pub, 0.1, buttons=[0])                  # A alone: toggle the gripper
+            joy_stream(pub, 1.5)
+            w1 = S.call("get_state")["gripper_width_m"]
+            assert abs(w1 - w0) > 0.05, (w0, w1)
+        else:                                                  # A alone: no gripper, nothing moves
+            p2 = tcp()
+            joy_stream(pub, 0.1, buttons=[0])
+            joy_stream(pub, 1.0)
+            assert max(abs(a - b) for a, b in zip(p2, tcp())) < 0.002
     finally:
         time.sleep(3.5)
         S.call("park")

@@ -23,7 +23,8 @@ class JointCfg:
     max_lead: float = 0.0     # >0: target kept within this of measured (force limit); 0 = off
     following_check: bool = True
     wrap: bool = False        # encoder may power up a whole turn off: read within one turn of mid-range
-    turns: float = 0.0        # runtime (wrap joints): whole turns removed, frozen while torque is on
+    turns: float = 0.0
+    tool: str = ""            # only present when this tool is fitted (e.g. the gripper motor); "" = always        # runtime (wrap joints): whole turns removed, frozen while torque is on
 
     def to_joint(self, motor):
         return motor * self.scale + self.offset - self.turns
@@ -78,19 +79,31 @@ class Config:
     sim_contacts: list = field(default_factory=list)
     park_rest: dict = field(default_factory=dict)
     home_order: list = field(default_factory=list)   # stages of joint names; each reaches home before the next
+    tool: str = ""                                     # fitted tool (config "tools:" key)
+    strip_links: list = field(default_factory=list)    # URDF links not fitted (their mass is removed)
+    payload_link: str = ""                             # frame the payload is attached to ("" = last arm joint)
 
     @property
     def names(self):
         return [j.name for j in self.joints]
 
 
-def load(path):
+def load(path, tool=None):
+    """tool: which end tool is fitted (a key of the config's tools:). Default: $REBOT_TOOL, else the
+    config's tool:. Joints of other tools are dropped, and the tool's mass model is applied."""
     with open(path) as f:
         raw = yaml.safe_load(f)
     base = os.path.dirname(os.path.abspath(path))
+    tools = raw.get("tools") or {}
+    tool = tool or os.environ.get("REBOT_TOOL") or raw.get("tool", "")
+    if tools and tool not in tools:
+        raise ValueError(f"unknown tool {tool!r}: the config defines {sorted(tools)} (set REBOT_TOOL or tool:)")
+    tcfg = tools.get(tool) or {}
     joints = []
     for j in raw["joints"]:
         j = dict(j)
+        if j.get("tool") and j["tool"] != tool:
+            continue
         if "gravity" not in j:
             j["gravity"] = True
         if j.get("max_lead", 0) > 0 and "following_check" not in j:
@@ -98,14 +111,22 @@ def load(path):
         j["model"] = str(j["model"])
         joints.append(JointCfg(**j))
     safety = SafetyCfg(**(raw.get("safety") or {}))
-    payload = raw.get("payload") or {}
+    payload = tcfg.get("payload") or raw.get("payload") or {}
     urdf = raw.get("urdf", "")
     if urdf and not os.path.isabs(urdf):
         urdf = os.path.normpath(os.path.join(base, urdf))
+    names = {j.name for j in joints}
+    keep = lambda d: {k: v for k, v in (d or {}).items() if k in names}
     home = {j.name: 0.0 for j in joints}
-    home.update(raw.get("home") or {})
+    home.update(keep(raw.get("home")))
+    raw["park_rest"] = keep(tcfg["park_rest"] if "park_rest" in tcfg else raw.get("park_rest"))
+    raw["home_order"] = [[n for n in g if n in names] for g in (raw.get("home_order") or [])]
+    raw["home_order"] = [g for g in raw["home_order"] if g]
+    contacts = [c for c in (raw.get("sim") or {}).get("contacts", []) if c["joint"] in names
+                and all(k in names for k in c.get("when", {}))]
     return Config(raw.get("robot", "arm"), raw.get("transport", "dm_serial"), raw.get("port", ""),
                   float(raw.get("rate_hz", 250)), urdf, joints, safety, home,
                   float(payload.get("mass_kg", 0.0)), list(payload.get("com_m", [0, 0, 0])),
-                  list((raw.get("sim") or {}).get("contacts", [])), dict(raw.get("park_rest") or {}),
-                  [list(g) for g in (raw.get("home_order") or [])])
+                  contacts, dict(raw.get("park_rest") or {}),
+                  [list(g) for g in (raw.get("home_order") or [])], tool,
+                  list(tcfg.get("strip_links") or []), str(payload.get("link", "")))

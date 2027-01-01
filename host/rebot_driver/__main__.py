@@ -40,7 +40,7 @@ def build(cfg, sim=False, sim_init=None, port=None):
     if cfg.urdf:
         from .gravity import GravityModel
         gravity = GravityModel(cfg.urdf, [j.name for j in cfg.joints if j.gravity],
-                               cfg.payload_mass_kg, cfg.payload_com_m)
+                               cfg.payload_mass_kg, cfg.payload_com_m, cfg.payload_link or None, cfg.strip_links)
     if sim:
         gidx = [i for i, j in enumerate(cfg.joints) if j.gravity]
         sim_grav = GravityModelForSim(gravity, cfg, gidx) if gravity else None
@@ -59,7 +59,9 @@ class GravityModelForSim:
 
     def __init__(self, gravity, cfg, gidx):
         from .gravity import GravityModel
-        self.g = GravityModel(cfg.urdf, [cfg.joints[i].name for i in gidx])
+        # the simulated plant carries the fitted tool's real mass (the model the driver uses is separate)
+        self.g = GravityModel(cfg.urdf, [cfg.joints[i].name for i in gidx], cfg.payload_mass_kg,
+                              cfg.payload_com_m, cfg.payload_link or None, cfg.strip_links)
         self.cfg, self.gidx = cfg, gidx
 
     def __call__(self, motor_pos):
@@ -96,7 +98,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     cfg = cfgmod.load(a.config)
-    lock = lock_port("sim" if a.sim else (a.port or cfg.port))
+    # one driver per bus; simulators are independent, one per HTTP port
+    lock = lock_port(f"sim-{a.http_port}" if a.sim else (a.port or cfg.port))
     backend, gravity = build(cfg, a.sim, port=a.port)
     drv = Driver(cfg, backend, gravity, log_dir=a.log_dir)
     from .rt import harden_process

@@ -25,11 +25,19 @@ from . import safety
 from .arm import NAMED, ArmClient, ArmError
 from .safety import Policy, Refused
 
+TOOL_TEXT = {
+    "gripper": ("a parallel gripper",
+                "The tool point (tool_tcp) sits between the fingertips; its +Z axis points out of the gripper.",
+                "plan / move_* / gripper / pick / place"),
+    "phone": ("a phone holder (no gripper)",
+              "The tool point (tool_tcp) is the phone's camera; its +Z axis is the view direction.",
+              "plan / move_*"),
+}
 INSTRUCTIONS = """\
-You control a real 6-axis robot arm (Seeed reBot B601-DM) with a parallel gripper.
+You control a real 6-axis robot arm (Seeed reBot B601-DM) with {0}.
 Frames: base_link is the robot base; +X forward, +Y left, +Z up, metres and radians.
-The tool point (gripper_tcp) sits between the fingertips; its +Z axis points out of the gripper.
-Workflow: get_state -> enable (if mode is IDLE) -> plan / move_* / gripper -> park when done.
+{1}
+Workflow: get_state -> enable (if mode is IDLE) -> {2} -> park when done.
 Every motion is collision-checked against the robot and the planning scene; add obstacles with add_box.
 Refusals explain what to change. Call stop at once if anything looks wrong. Prefer small, slow
 moves (speed 0.1-0.3) near objects or people. Use motion="linear" for straight-line approaches.
@@ -60,8 +68,10 @@ class Audit:
             f.write(json.dumps(rec, default=str) + "\n")
 
 
-def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
-    srv = MCPServer("rebot-arm", instructions=INSTRUCTIONS)
+def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str, end_tool: str = "gripper"):
+    if end_tool not in TOOL_TEXT:
+        raise ValueError(f"unknown tool {end_tool!r}: one of {sorted(TOOL_TEXT)}")
+    srv = MCPServer("rebot-arm", instructions=INSTRUCTIONS.format(*TOOL_TEXT[end_tool]))
 
     def tool(fn):
         """Run the blocking body in a worker thread; refusals and arm errors become clear results."""
@@ -82,6 +92,9 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
             return await anyio.to_thread.run_sync(body)
         wrapper.__signature__ = inspect.signature(fn)
         return srv.tool()(wrapper)
+
+    # gripper tools exist only when the gripper is fitted (agents see what the arm can actually do)
+    gripper_tool = tool if end_tool == "gripper" else (lambda fn: fn)
 
     def pose_dict():
         pos, q = arm.tcp_pose()
@@ -113,14 +126,15 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
         out = {"mode": st.get("mode", "UNKNOWN"), "message": st.get("message", ""), "fault": st.get("fault", ""),
                "hardware": hardware,
                "joints": {k: round(v, 4) for k, v in sorted(arm.joints.items()) if k != "finger_right"},
-               "gripper_width_m": round(2 * arm.joints.get("finger_left", 0.0), 4),
+               "tool": end_tool,
+               **({"gripper_width_m": round(2 * arm.joints.get("finger_left", 0.0), 4)} if end_tool == "gripper" else {}),
                "limits": {"workspace_m": {"x": policy.x, "y": policy.y, "z": policy.z},
                           "max_speed": policy.max_speed, "gripper_max_width_m": policy.gripper_max_width},
                "named_poses": sorted(NAMED)}
         if problems:
             out["problem"] = "; ".join(problems)
             out["joints"] = None
-            out["gripper_width_m"] = None
+            out.pop("gripper_width_m", None)
             return out
         try:
             out["tcp"] = pose_dict()
@@ -235,7 +249,7 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
                 **arm.run(arm.pose_constraints((x, y, z), q), policy.default_speed, linear=lin, plan_only=True,
                          goal_pose=((x, y, z), q))}
 
-    @tool
+    @gripper_tool
     def gripper(width_m: float | None = None, action: str | None = None) -> dict:
         """Set the gripper. action 'open' or 'close', or width_m (jaw opening, 0 to 0.08 m).
         Reports blocked_by_object=true when the fingers stop on something (a grasp)."""
@@ -262,7 +276,7 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
     def retreat(above, q, speed):
         arm.run(arm.pose_constraints(above, q), speed * 0.5, linear=True, goal_pose=(above, q))
 
-    @tool
+    @gripper_tool
     def pick(x: float, y: float, z: float = 0.025, yaw: float = 0.0, speed: float | None = None) -> dict:
         """Pick up a small object from the table with the gripper pointing straight down: open, move
         8 cm above (x, y), descend straight down to tool-point height z, close, lift straight up.
@@ -284,7 +298,7 @@ def make_server(arm: ArmClient, policy: Policy, audit: Audit, hardware: str):
                            "between the fingers. Check its position (and height for z) and try again.")
         return done({"holding": True, "width_m": g["width_m"]})
 
-    @tool
+    @gripper_tool
     def place(x: float, y: float, z: float = 0.025, yaw: float = 0.0, speed: float | None = None) -> dict:
         """Put down the held object: move 8 cm above (x, y) pointing straight down, descend to tool-point
         height z (the same z it was picked at, plus the height of anything it is placed on), open,
@@ -330,6 +344,7 @@ def main(argv=None):
     hardware = arm.declare_parameter("hardware", "mock").value
     port = arm.declare_parameter("port", 8081).value
     floor_z = arm.declare_parameter("floor_z", 0.0).value
+    end_tool = arm.declare_parameter("tool", "gripper").value
     policy = build_policy(arm)
     audit = Audit(arm.declare_parameter("audit_log", os.path.expanduser("~/.ros/rebot_mcp_audit.jsonl")).value)
     ex = MultiThreadedExecutor(6)
@@ -344,7 +359,9 @@ def main(argv=None):
                 # the base stands on it; fingertips touch it when picking flat things (the real
                 # table stops them). Without this, touching it left Servo and MoveIt both refusing
                 # every move ("start state in collision").
-                arm.allow_contact("floor", ["base_link", "link1", "finger_left_link", "finger_right_link", "soft_tip_left", "soft_tip_right"])
+                arm.allow_contact("floor", ["base_link", "link1"] + (
+                    ["finger_left_link", "finger_right_link", "soft_tip_left", "soft_tip_right"]
+                    if end_tool == "gripper" else []))
                 arm.get_logger().info("added floor to the planning scene")
                 return
             except ArmError:
@@ -352,7 +369,7 @@ def main(argv=None):
         arm.get_logger().error("could not add the floor to the planning scene")
     threading.Thread(target=add_floor, daemon=True).start()
 
-    srv = make_server(arm, policy, audit, hardware)
+    srv = make_server(arm, policy, audit, hardware, end_tool)
     sec = TransportSecuritySettings(allowed_hosts=[f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost"],
                                     allowed_origins=[f"http://127.0.0.1:{port}", f"http://localhost:{port}"])
     arm.get_logger().info(f"MCP server on http://127.0.0.1:{port}/mcp ({hardware})")

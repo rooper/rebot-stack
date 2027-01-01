@@ -29,7 +29,7 @@ from std_srvs.srv import SetBool, Trigger
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from builtin_interfaces.msg import Duration
 
-CONTROLLERS = ["arm_controller", "gripper_controller"]
+ALL_CONTROLLERS = ["arm_controller", "gripper_controller"]
 ARM_JOINTS = [f"joint{i}" for i in range(1, 7)]
 HOME = [0.0, 0.0, 0.0, -0.05, 0.0, 0.0]   # J4 just clear of the forearm
 READY = [0.0, -1.0, -1.2, 0.6, 0.0, 0.0]     # SRDF "ready": arm out over the table, clear of all limits
@@ -45,6 +45,8 @@ class Manager(Node):
         self.host, self.port = u.hostname, u.port or 80
         self._tls = threading.local()
         self.confirm = self.declare_parameter("enable_confirm", "B601-DM").value
+        tool = self.declare_parameter("tool", "gripper").value
+        self.controllers = [c for c in ALL_CONTROLLERS if c != "gripper_controller" or tool == "gripper"]
         self.cb = ReentrantCallbackGroup()
         self.pub = self.create_publisher(String, "/rebot/status", 10)
         self.list_hw = self.create_client(ListHardwareComponents, "/controller_manager/list_hardware_components",
@@ -164,10 +166,10 @@ class Manager(Node):
         if not self.switch.wait_for_service(timeout_sec=2.0):
             return False, "controller_manager not available"
         # deactivate whatever is active (best effort: some may already be inactive), then activate strictly
-        off = SwitchController.Request(deactivate_controllers=CONTROLLERS,
+        off = SwitchController.Request(deactivate_controllers=self.controllers,
                                        strictness=SwitchController.Request.BEST_EFFORT)
         self._call(self.switch, off, 5.0)
-        on = SwitchController.Request(activate_controllers=CONTROLLERS + ["joint_state_broadcaster"],
+        on = SwitchController.Request(activate_controllers=self.controllers + ["joint_state_broadcaster"],
                                       strictness=SwitchController.Request.BEST_EFFORT)
         self._call(self.switch, on, 5.0)
         self.last_resync = time.monotonic()
@@ -175,7 +177,7 @@ class Manager(Node):
         if res is None:
             return False, "controller_manager did not list controllers"
         states = {c.name: c.state for c in res.controller}
-        bad = [f"{n} {states.get(n, 'missing')}" for n in CONTROLLERS + ["joint_state_broadcaster"]
+        bad = [f"{n} {states.get(n, 'missing')}" for n in self.controllers + ["joint_state_broadcaster"]
                if states.get(n) != "active"]
         if bad:
             return False, "controller restart failed: " + ", ".join(bad)

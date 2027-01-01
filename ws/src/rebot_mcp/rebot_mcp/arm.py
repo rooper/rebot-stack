@@ -50,7 +50,7 @@ def _wait(fut, timeout):
 
 
 class ArmClient(Node):
-    def __init__(self, base="base_link", tcp="gripper_tcp"):
+    def __init__(self, base="base_link", tcp="tool_tcp"):
         super().__init__("rebot_mcp")
         self.base, self.tcp = base, tcp
         cb = ReentrantCallbackGroup()

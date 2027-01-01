@@ -20,6 +20,19 @@ safety:
   home_speed_rad_s: 0.30       # safe-home move speed
   enable_confirm: B601-DM      # typed confirmation required to enable
 
+# End tool on the J6 flange. REBOT_TOOL (env or site.env) overrides. A tool's joints (e.g. the gripper
+# motor) are only expected when that tool is fitted; strip_links removes parts that are not fitted from
+# the gravity model, and its payload adds what is.
+tool: gripper
+tools:
+  gripper: {}                  # Seeed gripper + soft fingers (the URDF's end_link and finger links)
+  phone:                       # custom phone holder, gripper and its motor removed
+    strip_links: [end_link, finger_left_link, finger_right_link]
+    # iPhone 13 (174 g) + holder (~30 g). com in link6 (z = J6 axis, out of the flange): estimate until
+    # the holder geometry is measured; the integral term absorbs a few cm of error.
+    payload: {mass_kg: 0.204, com_m: [0.0, 0.0, 0.10], link: link6}
+    park_rest: {}              # the gripper's rest contact on the forearm doesn't apply: park at home
+
 payload:                       # added to the gravity model at end_link (experiments)
   mass_kg: 0.0
   com_m: [0.0, 0.0, 0.0]
@@ -42,7 +55,7 @@ joints:
   - {name: joint6, motor_id: 0x06, feedback_id: 0x16, model: "4310", kp: 120.0, kd: 4.0, min: -3.09, max: 3.09, max_vel: 2.0}
   # Gripper: URDF finger_left travel (m) = motor rad * -0.01 (closed at zero; -2.07 rad measured at half open).
   # max 0.040 (-4.0 rad) until full open is measured. Squeeze torque <= kp * max_lead / |scale| = 1.6 Nm.
-  - {name: finger_left, motor_id: 0x07, feedback_id: 0x17, model: "4310", kp: 8.0, kd: 1.0, min: 0.0, max: 0.040,
+  - {name: finger_left, tool: gripper, motor_id: 0x07, feedback_id: 0x17, model: "4310", kp: 8.0, kd: 1.0, min: 0.0, max: 0.040,
      max_vel: 0.04, scale: -0.01, gravity: false, max_lead: 0.002, wrap: true}
 
 # Folded home. J4 sits just clear of the forearm (at J4 >= +0.042 the wrist touches it).

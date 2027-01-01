@@ -10,6 +10,11 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 RUN="$ROOT/host/logs/run"; mkdir -p "$RUN"
 PY="$ROOT/host/.venv/bin/python"
 API=http://127.0.0.1:7700
+# table height, fitted tool: shared by the driver and the ROS stack
+if [ -f "$ROOT/site.env" ]; then    # per-setup values; variables already set in the environment win
+  _env=$(env | grep '^REBOT_' || true); set -a; . "$ROOT/site.env"; set +a
+  while IFS= read -r kv; do [ -n "$kv" ] && export "$kv"; done <<< "$_env"
+fi
 
 alive() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
 mode() { curl -s -m 2 "$API/state" | "$PY" -c "import json,sys; print(json.load(sys.stdin)['mode'])" 2>/dev/null || echo NONE; }

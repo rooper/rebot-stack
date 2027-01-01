@@ -17,6 +17,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 from mcp_client import Session  # noqa: E402
 
 S = Session()
+TOOL = os.environ.get("REBOT_TOOL", "gripper")    # the stack under test must run the same tool
+gripper_only = pytest.mark.skipif(TOOL != "gripper", reason=f"tool {TOOL} has no gripper")
 
 
 def call(tool, **a):
@@ -37,6 +39,7 @@ def driver_state():
 def session():
     st = call("get_state")
     assert "mode" in st, st
+    assert st.get("tool") == TOOL, f"stack runs tool {st.get('tool')!r}, tests expect REBOT_TOOL={TOOL!r}"
     if st["mode"] not in ("IDLE",):
         call("park")
     yield
@@ -46,8 +49,11 @@ def session():
 def test_tools_listed():
     names = set(S.tools())
     assert {"get_state", "enable", "park", "stop", "move_to_pose", "move_relative", "move_joints",
-            "go_to_named_pose", "plan", "gripper", "add_box", "remove_object", "list_objects",
+            "go_to_named_pose", "plan", "add_box", "remove_object", "list_objects",
             "clear_fault"} <= names
+    grip = {"gripper", "pick", "place"}
+    assert grip <= names if TOOL == "gripper" else not grip & names, names
+    assert ("gripper_width_m" in call("get_state")) == (TOOL == "gripper")
 
 
 def test_motion_refused_until_enabled():
@@ -92,7 +98,8 @@ def test_workspace_refusals():
 def test_obstacle_goal_explained():
     if call("get_state")["mode"] != "ACTIVE":
         assert call("enable")["ok"]
-    assert call("gripper", action="close")["ok"]      # open jaws (70 mm) would fit around the 6 cm box
+    if TOOL == "gripper":
+        assert call("gripper", action="close")["ok"]  # open jaws (70 mm) would fit around the 6 cm box
     call("add_box", name="block", size_x=0.06, size_y=0.06, size_z=0.3, x=0.30, y=-0.10, z=0.15)
     try:
         r = call("move_to_pose", x=0.30, y=-0.10, z=0.15)
@@ -104,6 +111,7 @@ def test_obstacle_goal_explained():
     assert all(o["name"] != "block" for o in call("list_objects")["objects"])
 
 
+@gripper_only
 def test_gripper():
     r = call("gripper", action="open")
     assert r["ok"] and r["width_m"] > 0.065, r
@@ -114,6 +122,7 @@ def test_gripper():
     assert call("gripper", width_m=0.2)["ok"] is False
 
 
+@gripper_only
 def test_pick_and_place_top_down():
     """Simulated fingers close on nothing, so pick must fail loudly and leave the arm lifted; place works."""
     if call("get_state")["mode"] != "ACTIVE":
