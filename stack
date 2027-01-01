@@ -20,15 +20,24 @@ case "${1:-}" in
       _env=$(env | grep '^REBOT_' || true); set -a; . "$ROOT/site.env"; set +a
       while IFS= read -r kv; do [ -n "$kv" ] && export "$kv"; done <<< "$_env"
     fi
-    docker run -d --name "$NAME" -v "$ROOT":/stack -w /stack/ws --add-host=host.docker.internal:host-gateway \
+    if [ "$(uname)" = Linux ]; then
+      # host networking (the driver listens on the host's 127.0.0.1, which a bridged container can't
+      # reach); DDS and the web ports kept on this machine
+      NET=(--network host -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST -e VNC_BIND=127.0.0.1)
+      LARGS="driver_host:=127.0.0.1 bind:=127.0.0.1"
+    else
+      # Docker Desktop: host.docker.internal reaches the host's loopback
+      NET=(--add-host=host.docker.internal:host-gateway
+           -p 127.0.0.1:9090:9090 -p 127.0.0.1:8765:8765 -p 127.0.0.1:8081:8081 -p 127.0.0.1:6080:6080); LARGS=""
+    fi
+    docker run -d --name "$NAME" -v "$ROOT":/stack -w /stack/ws "${NET[@]}" \
       -e REBOT_TABLE_Z="${REBOT_TABLE_Z:-0.0}" -e REBOT_RVIZ="${REBOT_RVIZ:-false}" \
       -e REBOT_TOOL="${REBOT_TOOL:-gripper}" -e REBOT_PHONE_BOX="${REBOT_PHONE_BOX:-}" \
       -e REBOT_PHONE_BOX_POSE="${REBOT_PHONE_BOX_POSE:-}" -e REBOT_PHONE_TCP="${REBOT_PHONE_TCP:-}" \
-      -p 127.0.0.1:9090:9090 -p 127.0.0.1:8765:8765 -p 127.0.0.1:8081:8081 -p 127.0.0.1:6080:6080 \
       "$IMAGE" bash -lc "source /opt/ros/jazzy/setup.bash; source install/setup.bash; \
         export ROS_LOG_DIR=/stack/logs/ros; mkdir -p /stack/logs; \
         if [ \"\$REBOT_RVIZ\" = true ]; then /stack/docker/viz.sh; export DISPLAY=:1; fi; \
-        ros2 launch rebot_b601_bringup rebot.launch.py hardware:=$HW audit_dir:=/stack/logs rviz:=\$REBOT_RVIZ $* 2>&1 | tee /stack/logs/launch.log" >/dev/null
+        ros2 launch rebot_b601_bringup rebot.launch.py hardware:=$HW audit_dir:=/stack/logs rviz:=\$REBOT_RVIZ $LARGS $* 2>&1 | tee /stack/logs/launch.log" >/dev/null
     echo "stack up ($HW)"
     [ "${REBOT_RVIZ:-false}" = true ] && echo "  RViz (browser): http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote"
     echo "  MCP:            http://127.0.0.1:8081/mcp"
