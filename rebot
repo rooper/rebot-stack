@@ -81,7 +81,7 @@ PIXI="${PIXI:-$(command -v pixi || echo "$HOME/.pixi/bin/pixi")}"
 check_native() {
   [ -x "$PIXI" ] || { echo "pixi not found (curl -fsSL https://pixi.sh/install.sh | sh)"; exit 1; }
   [ -x "$PY" ] || { echo "no pixi env: run 'pixi install' in $ROOT"; exit 1; }
-  if [ ! -f "$ROOT/ws/install/setup.bash" ]; then
+  if [ ! -f "$ROOT/ws/install-macos/setup.bash" ]; then
     echo "building the ROS workspace (first run)..."
     (cd "$ROOT" && "$PIXI" run build) || { echo "build failed; fix it, then: pixi run build"; exit 1; }
   fi
@@ -108,7 +108,7 @@ start_ros_native() {
   # that: they'd ignore launch's SIGINT, get SIGKILLed, and leave stale Fast DDS shared-memory segments.
   ROS_LOG_DIR="$LOGS/ros" REBOT_TABLE_Z="${REBOT_TABLE_Z:-0.0}" \
   nohup ${prio[@]+"${prio[@]}"} perl -MPOSIX -e 'POSIX::setsid(); $SIG{INT} = "DEFAULT"; exec @ARGV or die "exec: $!"' \
-    bash -c 'shopt -s extglob; cd "$1/ws"; eval "$("$2" shell-hook --manifest-path "$1/pixi.toml")"; source install/setup.bash; shift 2; exec ros2 launch rebot_b601_bringup rebot.launch.py "$@"' \
+    bash -c 'shopt -s extglob; cd "$1/ws"; eval "$("$2" shell-hook --manifest-path "$1/pixi.toml")"; source install-macos/setup.bash; shift 2; exec ros2 launch rebot_b601_bringup rebot.launch.py "$@"' \
     _ "$ROOT" "$PIXI" hardware:="$hw" driver_host:=127.0.0.1 \
     driver_http_port:="$HTTP_PORT" driver_udp_port:="$UDP_PORT" \
     rosbridge_port:="$ROSBRIDGE_PORT" foxglove_port:="$FOXGLOVE_PORT" mcp_port:="$MCP_PORT" \

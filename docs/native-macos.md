@@ -11,7 +11,7 @@ ROS 2 Jazzy from [RoboStack](https://robostack.github.io) via [pixi](https://pix
 
 ```sh
 pixi install
-./rebot up sim --native      # first run builds ws/ (pixi run build)
+./rebot up sim --native      # first run builds ws/ into build-macos/, install-macos/ (pixi run build)
 ./rebot status --native
 ./rebot down --native
 ```
@@ -39,4 +39,4 @@ Measured on an M-series 16 GB Mac, sim: 8 of 8 starts in 5 to 8 s; whole stack a
 - No RViz. Use Foxglove on `ws://127.0.0.1:8765`.
 - Under heavy CPU or memory load, the teleop test's jog-distance checks can fall 10–20 % short (Docker too).
 - The driver, rosbridge, Foxglove and MCP listen on 127.0.0.1. A firewall or network filter (Little Snitch, LuLu) that prompts on loopback connections can block these. Allow them for this folder's `.pixi/envs/default` binaries.
-- `ros2` CLI: run it inside `pixi shell`, then `source ws/install/setup.bash`.
+- `ros2` CLI: run it inside `pixi shell`, then `source ws/install-macos/setup.bash`.

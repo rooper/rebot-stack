@@ -47,4 +47,5 @@ RMW_IMPLEMENTATION = "rmw_cyclonedds_cpp"
 CYCLONEDDS_URI = "file://$PIXI_PROJECT_ROOT/native/cyclonedds.xml"
 
 [tasks]
-build = { cmd = "colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release", cwd = "ws" }
+# own build/install dirs, so a checkout can also run the Docker stack (which builds ws/build, ws/install)
+build = { cmd = "colcon --log-base log-macos build --symlink-install --build-base build-macos --install-base install-macos --cmake-args -DCMAKE_BUILD_TYPE=Release", cwd = "ws" }

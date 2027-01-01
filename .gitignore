@@ -6,6 +6,9 @@ docker/build.log
 ws/build/
 ws/install/
 ws/log/
+ws/build-macos/
+ws/install-macos/
+ws/log-macos/
 vendor/
 .pytest_cache/
 logs/
