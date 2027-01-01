@@ -28,11 +28,11 @@ pixi run python -m pytest -q tests/test_e2e_mcp.py tests/test_e2e_teleop.py   # 
 
 ## DDS
 
-Cyclone DDS on loopback (`dds/cyclonedds.xml`, selected in `pixi.toml`): no multicast, 8 KB messages, sent only to 127.0.0.1. Its sockets bind all interfaces, but with multicast off nothing else on the network discovers them. ROS 2 nodes started the usual way inside `pixi shell` pick up the same settings.
+Cyclone DDS on loopback (`dds/cyclonedds.xml`, selected in `pixi.toml` and `stack`): no multicast, 8 KB messages, sent only to 127.0.0.1. Its sockets bind all interfaces, but with multicast off nothing else on the network discovers them. ROS 2 nodes started the usual way inside `pixi shell` pick up the same settings.
 
 Not Fast DDS (the ROS default): on macOS, version 2.14 deadlocked in discovery when the stack's ~15 nodes started together. The affected node stopped answering services or never received `/robot_description`. Its shared-memory transport also leaves half-created segments behind when a process is killed, and every later start spins on them. Either DDS needs messages of 8 KB or less, because macOS caps UDP datagrams at 9216 bytes (`net.inet.udp.maxdgram`) and `/robot_description` is 25 KB.
 
-Measured on an M-series 16 GB Mac, sim: 8 of 8 starts in 5 to 8 s; whole stack about 0.6 cores at idle (Docker: 3 to 6).
+The Docker stack uses the same config. Measured on an M-series 16 GB Mac, sim: 8 of 8 native starts in 5 to 8 s; the stack idles at about 0.6 cores natively and 0.7 in Docker (3.5 in Docker on Fast DDS).
 
 ## Known issues
 

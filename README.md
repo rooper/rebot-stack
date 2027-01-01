@@ -1,9 +1,11 @@
 # rebot-stack
 
+[![ci](https://github.com/rooper/rebot-stack/actions/workflows/ci.yml/badge.svg)](https://github.com/rooper/rebot-stack/actions/workflows/ci.yml)
+
 ROS 2 control stack for the Seeed reBot Arm B601-DM (Damiao motors). Gamepad jogging, MoveIt planning, and an MCP server so AI agents can use the arm safely.
 
 ```
- Mac (host)                                     Docker: ROS 2 Jazzy
+ Host (Mac or Linux)                            Docker: ROS 2 Jazzy
  ┌───────────────────────────┐   UDP 250 Hz    ┌─────────────────────────────────────┐
  │ rebot-driver               │◄──────────────►│ ros2_control (rebot_hardware plugin) │
  │  motorbridge → USB-CAN     │   HTTP 7700     │  joint_trajectory_controller ×2      │
@@ -24,6 +26,7 @@ The driver runs natively because Docker on macOS can't reach USB fast enough (se
 ./rebot down         # parks the arm (home, then torque off), then stops everything
 ```
 
+- Linux and macOS (Docker Desktop). CI runs the whole stack against the simulated arm on every push.
 - No Docker on an Apple Silicon Mac: `pixi install && ./rebot up sim --native` ([docs/native-macos.md](docs/native-macos.md))
 - RViz: `./rebot up real --rviz`, then http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote (off by default: ~2 CPU cores)
 - USB-CAN adapter: found automatically; with several USB serial devices set `REBOT_PORT=/dev/...`
@@ -48,7 +51,7 @@ Hold **LB** to move; release and the arm holds. Press LB + A first: at home the 
 | LB + RB + sticks | slow, for lining up |
 | A | open / close the gripper |
 
-Going down, the fingertips stop about 4 mm above the table; up and sideways always work. Reach pointing down: 10–44 cm from the base, up to about 10 cm high (16 cm mid-range).
+Going down, the fingertips stop about 4 mm above the table (other tools: 35 mm); up and sideways always work. Reach pointing down: 10–44 cm from the base, up to about 10 cm high (16 cm mid-range).
 
 **Free (6-DOF)**
 
@@ -73,11 +76,11 @@ Going down, the fingertips stop about 4 mm above the table; up and sideways alwa
 
 ## Agent tools (MCP)
 
-`get_state`, `enable`, `park`, `stop`, `clear_fault`, `move_to_pose`, `move_relative`, `move_joints`, `go_to_named_pose` (home, ready, hover), `pick`, `place`, `plan`, `gripper`, `add_box`, `remove_object`, `list_objects`.
+`get_state`, `enable`, `park`, `stop`, `clear_fault`, `move_to_pose`, `move_relative`, `move_joints`, `go_to_named_pose` (home, ready, hover), `plan`, `add_box`, `remove_object`, `list_objects`; with the gripper fitted also `gripper`, `pick`, `place`.
 
 Every motion is collision-checked by MoveIt against the arm, a floor at the base plane, and any added boxes. Policy limits (in `rebot_mcp/safety.py`, overridable as ROS parameters): a TCP workspace box, a speed cap of 0.5, at most 0.4 m / 1.6 rad per relative move, and gripper width 0–0.08 m. Every call is logged to `logs/mcp_audit.jsonl`.
 
-Frames: `base_link`, with +X forward, +Y left, +Z up. `gripper_tcp` sits between the fingertips, and its +Z is the approach direction.
+Frames: `base_link`, with +X forward, +Y left, +Z up. `tool_tcp` is the tool point: between the fingertips for the gripper, the camera for the phone holder. Its +Z is the approach (view) direction.
 
 ## Safety model
 
@@ -90,7 +93,7 @@ Frames: `base_link`, with +X forward, +Y left, +Z up. `gripper_tcp` sits between
 | Setpoint stream that doesn't start at the arm | refused; controllers resync from the current pose |
 | Operator holds LB (or Start/Back) on the gamepad | any agent motion stops; agent commands are refused until the pad has been released for 3 s |
 | Disable away from home | refused: use `park`, or `force` while supporting the arm |
-| Driver process stalls > 200 ms or dies | motors' own CAN timeout trips and **the arm goes limp**. This is the one unprotected case. Loop stalls measured at ≤ 72 ms under load. |
+| Driver process stalls > 1 s or dies | motors' own CAN timeout (set to 1 s on connect) trips and **the arm goes limp**. This is the one unprotected case. Shorter stalls hold (0.8 s tested on the real arm). |
 
 Torque is only cut by `park` (at home) or an explicit disable. The driver keeps the Mac awake while it runs. Only one program may own the bus; a lock file enforces this.
 
@@ -119,10 +122,10 @@ Checks: preflight, enable and hold, per-joint moves, straight-line moves, grippe
 ## Tests
 
 ```sh
-cd host && .venv/bin/python -m pytest -q tests                         # driver vs simulated arm (19)
+cd host && .venv/bin/python -m pytest -q tests                         # driver vs simulated arm
 docker run --rm -v $PWD/..:/stack -w /stack/host rebot-ros:jazzy \
   python3 -m pytest -q tests/test_motorbridge_fake.py                  # real motorbridge vs fake adapter
-host/.venv/bin/python -m pytest -q tests/test_e2e_mcp.py tests/test_e2e_teleop.py   # with the stack up
+host/.venv/bin/python -m pytest -q tests/test_e2e_mcp.py tests/test_e2e_teleop.py   # stack up; REBOT_TOOL as the stack
 ```
 
 ## Setup
