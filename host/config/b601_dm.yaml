@@ -6,6 +6,8 @@ rate_hz: 250
 urdf: ../urdf/ReBot_Arm_DM.urdf          # relative to this file; used for gravity compensation
 
 safety:
+  integral_time_s: 0.1        # tuned 2026-12-31 (was 0.4): closes gravity error in ~0.3 s after a stop
+  integral_deadband_rad: 0.001 # ~3 encoder counts (was 0.003: joints stalled 2-3 mrad short)
   setpoint_timeout_s: 0.25     # no fresh setpoint -> HOLD (never limp); tolerates OS/VM stalls
   feedback_timeout_s: 0.05     # motor reply older than this counts as missed
   feedback_miss_limit: 25      # consecutive missed cycles (100 ms) -> COMM fault
@@ -25,17 +27,19 @@ payload:                       # added to the gravity model at end_link (experim
 # offset (rad): joint = motor + offset. Calibrated 2026-12-26 against the table (4 fingertip-gap spots +
 # gripper tilt, residual <= 1.6 mm): motor zeros (set folded at home) read J2 0.84 deg high, J4 1.82 deg low.
 # Physical poses below (home, park_rest, sim contact) are shifted by the same offsets.
-# gains from Seeed reBotArm_control_py rebotarm_dm.yaml (MIT hold gains); kd capped at 5 by the protocol
+# Gains step-tuned on the arm 2026-12-31 (host/tools/tune.py, 0.05 rad steps at hover): J1-J3 kp 250 (Seeed's
+# 120 overshot 5-7 mrad and did not settle in 1.6 s), J4-J6 kp 120 kd 4 (Seeed's 18/2: 3 deg/Nm, slow). All land
+# within 2 mrad after full-speed multi-joint moves, no ringing. kd is capped at 5 by the MIT protocol.
 joints:
-  - {name: joint1, motor_id: 0x01, feedback_id: 0x11, model: 4340P, kp: 120.0, kd: 5.0, min: -6.0, max: 6.0, max_vel: 1.5,
+  - {name: joint1, motor_id: 0x01, feedback_id: 0x11, model: 4340P, kp: 250.0, kd: 5.0, min: -6.0, max: 6.0, max_vel: 1.5,
      offset: -3.1416, wrap: true}   # base turned 180 deg 2026-12-26: the front is the old back.
      # No software travel limit (+-6 bounds the numbers only): the turntable's hard stop is the limit;
      # running into it is a following-error fault that holds.
-  - {name: joint2, motor_id: 0x02, feedback_id: 0x12, model: 4340P, kp: 120.0, kd: 5.0, min: -3.09, max: -0.014, max_vel: 1.5, offset: -0.0147}
-  - {name: joint3, motor_id: 0x03, feedback_id: 0x13, model: 4340P, kp: 120.0, kd: 5.0, min: -3.09, max: 0.0, max_vel: 1.5}
-  - {name: joint4, motor_id: 0x04, feedback_id: 0x14, model: "4310", kp: 18.0, kd: 2.0, min: -1.82, max: 1.52, max_vel: 2.0, offset: 0.0317}
-  - {name: joint5, motor_id: 0x05, feedback_id: 0x15, model: "4310", kp: 18.0, kd: 2.0, min: -1.52, max: 1.52, max_vel: 2.0}
-  - {name: joint6, motor_id: 0x06, feedback_id: 0x16, model: "4310", kp: 18.0, kd: 2.0, min: -3.09, max: 3.09, max_vel: 2.0}
+  - {name: joint2, motor_id: 0x02, feedback_id: 0x12, model: 4340P, kp: 250.0, kd: 5.0, min: -3.09, max: -0.014, max_vel: 1.5, offset: -0.0147}
+  - {name: joint3, motor_id: 0x03, feedback_id: 0x13, model: 4340P, kp: 250.0, kd: 5.0, min: -3.09, max: 0.0, max_vel: 1.5}
+  - {name: joint4, motor_id: 0x04, feedback_id: 0x14, model: "4310", kp: 120.0, kd: 4.0, min: -1.82, max: 1.52, max_vel: 2.0, offset: 0.0317}
+  - {name: joint5, motor_id: 0x05, feedback_id: 0x15, model: "4310", kp: 120.0, kd: 4.0, min: -1.52, max: 1.52, max_vel: 2.0}
+  - {name: joint6, motor_id: 0x06, feedback_id: 0x16, model: "4310", kp: 120.0, kd: 4.0, min: -3.09, max: 3.09, max_vel: 2.0}
   # Gripper: URDF finger_left travel (m) = motor rad * -0.01 (closed at zero; -2.07 rad measured at half open).
   # max 0.040 (-4.0 rad) until full open is measured. Squeeze torque <= kp * max_lead / |scale| = 1.6 Nm.
   - {name: finger_left, motor_id: 0x07, feedback_id: 0x17, model: "4310", kp: 8.0, kd: 1.0, min: 0.0, max: 0.040,

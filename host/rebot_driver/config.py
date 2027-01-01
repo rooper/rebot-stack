@@ -43,6 +43,7 @@ class SafetyCfg:
     integral_time_s: float = 0.4        # PI: integral torque rate = kp / Ti x error; 0 disables
     integral_max_nm_4340: float = 5.0   # bound on the integral torque per joint
     integral_max_nm_4310: float = 1.5
+    integral_moving_scale: float = 0.0  # integral rate while the target moves, x the rate at rest (0 = freeze)
     integral_deadband_rad: float = 0.003  # stop integrating this close: below it friction holds the joint
     # Setpoints carry the controller's clock. The driver plays them back this far behind the newest
     # one, interpolated on that clock, so transport and scheduling jitter up to this much never

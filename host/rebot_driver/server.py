@@ -111,6 +111,8 @@ def make_http(driver, host="127.0.0.1", port=7700):
                 return self._send(200, d.status())
             if self.path == "/info":
                 return self._send(200, d.info())
+            if self.path == "/gains":
+                return self._send(200, d.gains())
             if self.path == "/events":
                 return self._send(200, list(d.events))
             self._send(404, {"error": f"unknown {self.path}"})
@@ -138,6 +140,8 @@ def make_http(driver, host="127.0.0.1", port=7700):
                     r = d.clear()
                 elif p == "/move_joints":
                     r = d.move_joints(body["positions"], body.get("speed", 0.5))
+                elif p == "/gains":
+                    r = d.set_gains(body.pop("joints", None), **body)
                 elif p == "/payload":
                     d.set_payload(body.get("mass_kg", 0.0), body.get("com_m", [0, 0, 0]))
                     r = "payload set"

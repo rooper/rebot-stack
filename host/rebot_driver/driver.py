@@ -79,6 +79,7 @@ class Driver:
         self.sp = None                  # (pos list, vel list or None, time)
         self.sp_buf = deque(maxlen=200)  # (source time, pos, vel) of the stream, for timed playback
         self.sp_off = None              # host clock - source clock, from the fastest packets
+        self.sp_play_off = None         # the offset playback uses: follows sp_off at a bounded rate
         self.sp_off_t = 0.0
         self.sp_late_ms = deque(maxlen=2500)  # how late each setpoint arrived vs the fastest one
         self.captured = False
@@ -388,7 +389,14 @@ class Driver:
         buf = self.sp_buf
         if not buf:
             return None
-        tp = now - self.sp_off - s.stream_delay_s
+        # Play on a smoothed offset: when a faster packet lowers the estimate, the playback clock
+        # speeds up by at most 5% until it catches up, instead of jumping ahead (a jolt) in one cycle.
+        if self.sp_play_off is None:
+            self.sp_play_off = self.sp_off
+        else:
+            step = 0.05 * self.dt
+            self.sp_play_off += min(max(self.sp_off - self.sp_play_off, -step), step)
+        tp = now - self.sp_play_off - s.stream_delay_s
         while len(buf) > 2 and buf[1][0] <= tp:
             buf.popleft()
         t0, p0, v0 = buf[0]
@@ -457,10 +465,13 @@ class Driver:
             if not j.gravity or s.integral_time_s <= 0:
                 continue
             err = self.target[i] - self.meas[i]
-            if abs(self.tvel[i]) > 0.05 or abs(err) > 0.1 or abs(err) < s.integral_deadband_rad:
-                continue      # moving, jammed, or close enough (static friction would make it hunt)
+            if abs(err) > 0.1 or abs(err) < s.integral_deadband_rad:
+                continue      # jammed, or close enough (static friction would make it hunt)
+            rate = 1.0 if abs(self.tvel[i]) <= 0.05 else s.integral_moving_scale
+            if rate <= 0:
+                continue      # moving: inertia lag is not a gravity error; don't wind up on it
             imax = s.integral_max_nm_4310 if j.model.startswith("4310") else s.integral_max_nm_4340
-            self.integ[i] = min(max(self.integ[i] + j.kp / s.integral_time_s * err * self.dt, -imax), imax)
+            self.integ[i] = min(max(self.integ[i] + rate * j.kp / s.integral_time_s * err * self.dt, -imax), imax)
 
     def _to_fault(self, why):
         if self.mode == Mode.FAULT and self.fault:
@@ -656,6 +667,39 @@ class Driver:
             self.event("move_joints", goal=goal, speed=speed)
             return "moving"
 
+    GAIN_LIMITS = {"kp": (0.0, 500.0), "kd": (0.0, 5.0)}    # Damiao MIT ranges
+    TUNABLE_SAFETY = {"integral_time_s": (0.02, 5.0), "integral_moving_scale": (0.0, 1.0),
+                      "integral_deadband_rad": (0.0, 0.02)}
+
+    def set_gains(self, joints=None, **safety):
+        """Change motor gains and integral settings live (not saved to the config file). For tuning:
+        joints = {name: {"kp": .., "kd": ..}}. Returns the current values of everything tunable."""
+        with self.lock:
+            for name, g in (joints or {}).items():
+                if name not in self.cfg.names:
+                    raise DriverError(f"unknown joint {name}")
+                j = self.cfg.joints[self.cfg.names.index(name)]
+                for k, v in g.items():
+                    if k not in self.GAIN_LIMITS:
+                        raise DriverError(f"unknown gain {k} (kp, kd)")
+                    lo, hi = self.GAIN_LIMITS[k]
+                    if not lo <= float(v) <= hi:
+                        raise DriverError(f"{name} {k}={v} outside [{lo}, {hi}]")
+                    setattr(j, k, float(v))
+            for k, v in safety.items():
+                if k not in self.TUNABLE_SAFETY:
+                    raise DriverError(f"not tunable: {k} ({', '.join(self.TUNABLE_SAFETY)})")
+                lo, hi = self.TUNABLE_SAFETY[k]
+                if not lo <= float(v) <= hi:
+                    raise DriverError(f"{k}={v} outside [{lo}, {hi}]")
+                setattr(self.cfg.safety, k, float(v))
+            self.event("gains", joints=joints or {}, **safety)
+            return self.gains()
+
+    def gains(self):
+        return {"joints": {j.name: {"kp": j.kp, "kd": j.kd} for j in self.cfg.joints},
+                **{k: getattr(self.cfg.safety, k) for k in self.TUNABLE_SAFETY}}
+
     def set_payload(self, mass, com=(0, 0, 0)):
         if self.gravity is None:
             raise DriverError("no gravity model")
@@ -700,7 +744,7 @@ class Driver:
                 self.message = "active: following setpoint stream"
                 self.event("stream_captured")
                 self.sp_buf.clear()
-                self.sp_off = None
+                self.sp_off = self.sp_play_off = None
             self.sp = (list(pos), list(vel) if vel else None, now)
             if t_src is not None and math.isfinite(t_src):
                 self._buffer_setpoint(now, t_src, pos, vel)
@@ -709,7 +753,7 @@ class Driver:
         buf = self.sp_buf
         if buf and not (0.0 < t_src - buf[-1][0] < 1.0):
             buf.clear()               # source clock jumped, went backwards, or the stream restarted
-            self.sp_off = None
+            self.sp_off = self.sp_play_off = None
         off = now - t_src
         if self.sp_off is None:
             self.sp_off, self.sp_off_t = off, now
