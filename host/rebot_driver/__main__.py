@@ -30,9 +30,11 @@ def build(cfg, sim=False, sim_init=None, port=None):
         gidx = [i for i, j in enumerate(cfg.joints) if j.gravity]
         sim_grav = GravityModelForSim(gravity, cfg, gidx) if gravity else None
         init = [j.to_motor((sim_init or {}).get(j.name, 0.0)) for j in cfg.joints]   # joint zero, not motor zero
-        backend = SimBackend(cfg.joints, sim_grav, init, contacts=cfg.sim_contacts)
+        backend = SimBackend(cfg.joints, sim_grav, init, motor_timeout_s=cfg.safety.motor_can_timeout_s,
+                             contacts=cfg.sim_contacts)
     else:
-        backend = MotorbridgeBackend(cfg.joints, port or cfg.port, cfg.transport)
+        backend = MotorbridgeBackend(cfg.joints, port or cfg.port, cfg.transport,
+                                     can_timeout_s=cfg.safety.motor_can_timeout_s)
     return backend, gravity
 
 

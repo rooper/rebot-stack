@@ -30,7 +30,9 @@ DAMIAO_STATUS = {0: "disabled", 1: "enabled", 8: "over-voltage", 9: "under-volta
 class MotorbridgeBackend:
     """Damiao motors through motorbridge (dm-serial or SocketCAN)."""
 
-    def __init__(self, joints, port, transport="dm_serial"):
+    TIMEOUT_RID = 9          # Damiao register: CAN command timeout, in 50 us units (factory 4000 = 200 ms)
+
+    def __init__(self, joints, port, transport="dm_serial", can_timeout_s=None):
         from motorbridge import Controller, Mode
         self._Mode = Mode
         if transport == "dm_serial":
@@ -40,6 +42,28 @@ class MotorbridgeBackend:
         else:
             raise ValueError(f"unknown transport {transport}")
         self.motors = [self.ctrl.add_damiao_motor(j.motor_id, j.feedback_id, j.model) for j in joints]
+        self.names = [j.name for j in joints]
+        if can_timeout_s:
+            self.set_can_timeout(can_timeout_s)
+
+    def set_can_timeout(self, seconds):
+        """How long a motor keeps executing its last command when commands stop, before it disables
+        itself (goes limp). Written to RAM on every connect (the motors power up at 200 ms) and read
+        back; a motor that can't be set is an error, never a silent 200 ms."""
+        want = int(round(seconds / 50e-6))
+        bad = []
+        for name, m in zip(self.names, self.motors):
+            try:
+                m.write_register_u32(self.TIMEOUT_RID, want)
+                got = m.get_register_u32(self.TIMEOUT_RID, 500)
+            except Exception as e:
+                bad.append(f"{name}: {e}")
+                continue
+            if got != want:
+                bad.append(f"{name}: wrote {want}, reads {got}")
+        if bad:
+            raise RuntimeError(f"could not set the motors' CAN timeout to {seconds} s: " + "; ".join(bad)
+                               + ". Is 24 V power on and every motor replying?")
 
     def request_feedback(self):
         for m in self.motors:
@@ -91,7 +115,7 @@ class SimBackend:
     Disabled or timed-out motors go limp and gravity pulls the joints, like the real arm.
     """
 
-    def __init__(self, joints, gravity_fn=None, init=None, motor_timeout_s=0.2, contacts=()):
+    def __init__(self, joints, gravity_fn=None, init=None, motor_timeout_s=1.0, contacts=()):
         self.joints = joints
         self.gravity_fn = gravity_fn   # joint-space gravity, motor units, from motor positions
         self.n = len(joints)

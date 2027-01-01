@@ -34,6 +34,10 @@ class JointCfg:
 
 @dataclass
 class SafetyCfg:
+    # The motors' own timeout: with no command for this long a motor disables itself (the arm goes
+    # limp). Longer than any host stall we have seen (up to ~400 ms on a loaded Mac), so a stall
+    # holds the arm on its last command instead of dropping it. Set on every connect.
+    motor_can_timeout_s: float = 1.0
     setpoint_timeout_s: float = 0.25
     feedback_timeout_s: float = 0.05
     feedback_miss_limit: int = 25

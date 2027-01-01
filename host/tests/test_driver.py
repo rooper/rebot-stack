@@ -309,12 +309,19 @@ def test_forced_disable(rig):
     assert d.disable(force=True) == "disabled" and d.mode == Mode.IDLE
 
 
-def test_driver_stall_lets_motors_time_out(rig):
-    """Documents the one unavoidable limp case: if commands stop, the motors' own CAN timeout trips."""
+def test_host_stall_holds_then_motors_time_out(rig):
+    """A host stall shorter than the motors' CAN timeout (400 ms seen on a loaded Mac) must not drop
+    the arm; only commands stopping for longer than it does (the one unavoidable limp case)."""
     d, sim = rig
     active(d)
+    pose(d, joint2=-0.8)
+    j2 = idx(d, "joint2")
+    before = d.meas[j2]
     d.stop_loop()
-    time.sleep(0.4)
+    time.sleep(0.45)
+    assert all(sim.enabled) and sim.timeouts == 0
+    assert abs(sim.pos[j2] - before) < 0.03   # holds on its last command (small sag: no integral update)
+    time.sleep(d.cfg.safety.motor_can_timeout_s)
     assert sim.timeouts >= 1 and not any(sim.enabled)
 
 

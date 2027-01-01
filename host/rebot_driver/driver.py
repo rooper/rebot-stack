@@ -12,7 +12,7 @@ Safety invariants
   * Setpoint loss, faults, following errors and bad setpoints all HOLD, never go limp.
   * Targets are always clamped to joint limits and rate/acceleration limited.
   * A setpoint stream is only accepted if it starts at the arm's current target.
-  * Motor-side comm loss (motor's own 200 ms CAN timeout) is the one case the
+  * Motor-side comm loss (motor's own CAN timeout, safety.motor_can_timeout_s) is the one case the
     driver cannot prevent; it is detected and reported loudly.
 """
 
