@@ -472,3 +472,64 @@ def test_stream_stalls_do_not_stutter_the_motion(rig):
     stop[0] = True
     th.join()
     assert min(samples) > 0.6 * v and max(samples) < 1.4 * v, (min(samples), max(samples))
+
+
+def _jittered_sine(d, use_clock, secs=2.5, seed=1):
+    """Stream a 0.5 Hz sine on joint1 computed on a regular 4 ms source clock, but delivered the way a
+    loaded Mac delivers it: 0-25 ms random lateness, in order, and a 35 ms stall every 25th packet.
+    Returns the per-cycle (time, target) of joint1 recorded inside the control loop."""
+    import random
+    import threading
+    rnd = random.Random(seed)
+    j = idx(d, "joint1")
+    p0 = list(d.target)
+    rec = []
+    d.state_listeners.append(lambda: rec.append((time.monotonic(), d.target[j])))
+    amp, w = 0.25, 2 * math.pi * 0.5
+    t0 = time.monotonic() + 0.05
+    deliver = t0
+    k = 0
+    while True:
+        ts = k * 0.004
+        if ts > secs:
+            break
+        late = rnd.uniform(0.0, 0.025) + (0.035 if k % 25 == 24 else 0.0)
+        deliver = max(deliver, t0 + ts + late)
+        while time.monotonic() < deliver:
+            time.sleep(0.0005)
+        p, v = list(p0), [0.0] * d.n
+        p[j] += amp * math.sin(w * ts)
+        v[j] = amp * w * math.cos(w * ts)
+        d.setpoint(p, v, (1000.0 + ts) if use_clock else None)
+        k += 1
+    time.sleep(0.2)
+    d.state_listeners.pop()
+    return rec, t0, p0[j], amp, w
+
+
+def _roughness(rec, t_from, t_to):
+    """RMS of the target's acceleration change per cycle (jerk proxy), rad/s^2."""
+    pts = [(t, x) for t, x in rec if t_from <= t <= t_to]
+    acc = []
+    for (ta, a), (tb, b), (tc, c) in zip(pts, pts[1:], pts[2:]):
+        acc.append((c - 2 * b + a) / (((tc - ta) / 2) ** 2))
+    jerk = [abs(y - x) for x, y in zip(acc, acc[1:])]
+    return math.sqrt(sum(x * x for x in jerk) / len(jerk))
+
+
+def test_timed_playback_removes_delivery_jitter(rig):
+    """With the controller's clock in each setpoint the driver plays the stream back on that clock,
+    so bursty delivery no longer shows up as acceleration noise at the motors."""
+    d, _ = rig
+    active(d)
+    rec_old, t0, _, _, _ = _jittered_sine(d, use_clock=False)
+    rough_old = _roughness(rec_old, t0 + 0.5, t0 + 2.4)
+    wait(lambda: not d.captured, 1.0)
+    rec_new, t0, base, amp, w = _jittered_sine(d, use_clock=True)
+    rough_new = _roughness(rec_new, t0 + 0.5, t0 + 2.4)
+    # it follows the sine (within the playback delay) ...
+    lag = d.cfg.safety.stream_delay_s
+    errs = [abs(x - (base + amp * math.sin(w * (t - t0 - lag)))) for t, x in rec_new if t0 + 0.5 <= t <= t0 + 2.4]
+    assert max(errs) < 0.02, max(errs)
+    # ... and is several times smoother than playing each setpoint on arrival
+    assert rough_new < 0.6 * rough_old, (rough_new, rough_old)

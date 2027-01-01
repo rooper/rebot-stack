@@ -18,13 +18,14 @@ case "${1:-}" in
     docker rm -f "$NAME" >/dev/null 2>&1 || true
     [ -f "$ROOT/site.env" ] && . "$ROOT/site.env"
     docker run -d --name "$NAME" -v "$ROOT":/stack -w /stack/ws --add-host=host.docker.internal:host-gateway \
-      -e REBOT_TABLE_Z="${REBOT_TABLE_Z:-0.0}" \
+      -e REBOT_TABLE_Z="${REBOT_TABLE_Z:-0.0}" -e REBOT_RVIZ="${REBOT_RVIZ:-false}" \
       -p 127.0.0.1:9090:9090 -p 127.0.0.1:8765:8765 -p 127.0.0.1:8081:8081 -p 127.0.0.1:6080:6080 \
       "$IMAGE" bash -lc "source /opt/ros/jazzy/setup.bash; source install/setup.bash; \
-        export ROS_LOG_DIR=/stack/logs/ros; mkdir -p /stack/logs; /stack/docker/viz.sh; export DISPLAY=:1; \
-        ros2 launch rebot_b601_bringup rebot.launch.py hardware:=$HW audit_dir:=/stack/logs rviz:=true $* 2>&1 | tee /stack/logs/launch.log" >/dev/null
+        export ROS_LOG_DIR=/stack/logs/ros; mkdir -p /stack/logs; \
+        if [ \"\$REBOT_RVIZ\" = true ]; then /stack/docker/viz.sh; export DISPLAY=:1; fi; \
+        ros2 launch rebot_b601_bringup rebot.launch.py hardware:=$HW audit_dir:=/stack/logs rviz:=\$REBOT_RVIZ $* 2>&1 | tee /stack/logs/launch.log" >/dev/null
     echo "stack up ($HW)"
-    echo "  RViz (browser): http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote"
+    [ "${REBOT_RVIZ:-false}" = true ] && echo "  RViz (browser): http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote"
     echo "  MCP:            http://127.0.0.1:8081/mcp"
     echo "  rosbridge ws://127.0.0.1:9090   foxglove ws://127.0.0.1:8765" ;;
   down) docker rm -f "$NAME" >/dev/null 2>&1 && echo "stack down" ;;

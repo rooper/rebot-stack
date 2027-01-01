@@ -46,11 +46,11 @@ class UdpServer:
                 self.clients[addr] = time.monotonic()
             if data[:4] == protocol.SP_MAGIC:
                 try:
-                    _, _, pos, vel = protocol.unpack_setpoint(data)
+                    _, t_src, pos, vel = protocol.unpack_setpoint(data)
                 except Exception:
                     self.bad += 1
                     continue
-                self.d.setpoint(pos, vel)
+                self.d.setpoint(pos, vel, t_src)
 
     def broadcast(self):
         """Called from the control loop: only packs a packet; sending happens on the tx thread."""

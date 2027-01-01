@@ -77,6 +77,10 @@ class Driver:
         self.comm_msg = "waiting for motors"
         # setpoints
         self.sp = None                  # (pos list, vel list or None, time)
+        self.sp_buf = deque(maxlen=200)  # (source time, pos, vel) of the stream, for timed playback
+        self.sp_off = None              # host clock - source clock, from the fastest packets
+        self.sp_off_t = 0.0
+        self.sp_late_ms = deque(maxlen=2500)  # how late each setpoint arrived vs the fastest one
         self.captured = False
         self.stream_error = ""
         self.direct_goal = None         # (pos list, speed scale) from move_joints()
@@ -312,14 +316,18 @@ class Driver:
                 # last setpoint forward at its velocity (bounded), so a move doesn't brake at every late
                 # packet and surge when it lands. Past stream_extrapolate_s the goal stops and the arm
                 # decelerates onto it; past setpoint_timeout_s it holds.
-                age = now - sp[2]
-                if sp[1] and age < s.stream_extrapolate_s:
-                    goal = [p + v * age for p, v in zip(sp[0], sp[1])]
-                    vff = list(sp[1])
+                played = self._playback(now) if s.stream_delay_s > 0 and self.sp_off is not None else None
+                if played is not None:
+                    goal, vff = played
                 else:
-                    goal, vff = list(sp[0]), [0.0] * self.n
-                if sp[1] and age >= s.stream_extrapolate_s:
-                    goal = [p + v * s.stream_extrapolate_s for p, v in zip(sp[0], sp[1])]
+                    age = now - sp[2]
+                    if sp[1] and age < s.stream_extrapolate_s:
+                        goal = [p + v * age for p, v in zip(sp[0], sp[1])]
+                        vff = list(sp[1])
+                    else:
+                        goal, vff = list(sp[0]), [0.0] * self.n
+                    if sp[1] and age >= s.stream_extrapolate_s:
+                        goal = [p + v * s.stream_extrapolate_s for p, v in zip(sp[0], sp[1])]
                 self.hold = list(self.target)
             elif self.captured and not fresh:
                 self.captured = False
@@ -370,6 +378,42 @@ class Driver:
                     self._to_fault(f"{j.name} following error {abs(self.target[i] - self.meas[i]):.3f} rad "
                                    f"(limit {s.following_error_rad}); collision or jam?")
                     break
+
+    def _playback(self, now):
+        """The stream's reference at (now - stream_delay_s) on the source clock: cubic Hermite between
+        the two setpoints around it (they carry velocity), so the motors see the controller's own
+        smooth timing instead of packet arrival times. Past the newest setpoint it carries on at its
+        velocity for stream_extrapolate_s, then stops there (the tracker decelerates onto it)."""
+        s = self.cfg.safety
+        buf = self.sp_buf
+        if not buf:
+            return None
+        tp = now - self.sp_off - s.stream_delay_s
+        while len(buf) > 2 and buf[1][0] <= tp:
+            buf.popleft()
+        t0, p0, v0 = buf[0]
+        if tp <= t0:
+            return list(p0), [0.0] * self.n
+        if len(buf) >= 2 and tp <= buf[1][0]:
+            t1, p1, v1 = buf[1]
+            h = t1 - t0
+            if h <= 1e-6:
+                return list(p1), list(v1) if v1 else [0.0] * self.n
+            u = (tp - t0) / h
+            if v0 is None or v1 is None:
+                return [a + (b - a) * u for a, b in zip(p0, p1)], [(b - a) / h for a, b in zip(p0, p1)]
+            h00, h10, h01, h11 = 2*u**3 - 3*u**2 + 1, u**3 - 2*u**2 + u, -2*u**3 + 3*u**2, u**3 - u**2
+            d00, d10, d01, d11 = 6*u**2 - 6*u, 3*u**2 - 4*u + 1, -6*u**2 + 6*u, 3*u**2 - 2*u
+            pos = [h00*a + h10*h*va + h01*b + h11*h*vb for a, va, b, vb in zip(p0, v0, p1, v1)]
+            vel = [(d00*a + d10*h*va + d01*b + d11*h*vb) / h for a, va, b, vb in zip(p0, v0, p1, v1)]
+            return pos, vel
+        tl, pl, vl = buf[-1]
+        if vl is None:
+            return list(pl), [0.0] * self.n
+        age = tp - tl
+        if age < s.stream_extrapolate_s:
+            return [p + v * age for p, v in zip(pl, vl)], list(vl)
+        return [p + v * s.stream_extrapolate_s for p, v in zip(pl, vl)], [0.0] * self.n
 
     def _reached(self, goal, tol=0.005):
         return all(abs(g - t) < tol for g, t in zip(goal, self.target)) and all(abs(v) < 0.02 for v in self.tvel)
@@ -619,8 +663,9 @@ class Driver:
             self.gravity.set_payload(float(mass), com)
             self.event("payload", mass=mass, com=list(com))
 
-    def setpoint(self, pos, vel=None):
-        """Streamed setpoint (joint units). Called by the UDP server at the client's rate."""
+    def setpoint(self, pos, vel=None, t_src=None):
+        """Streamed setpoint (joint units). Called by the UDP server at the client's rate. t_src is
+        the client's clock when it computed the setpoint (any epoch, seconds), for timed playback."""
         now = self.clock()
         gap = now - self.sp_rx_t
         self.sp_rx_t = now
@@ -654,12 +699,33 @@ class Driver:
                 self.stream_error = ""
                 self.message = "active: following setpoint stream"
                 self.event("stream_captured")
+                self.sp_buf.clear()
+                self.sp_off = None
             self.sp = (list(pos), list(vel) if vel else None, now)
+            if t_src is not None and math.isfinite(t_src):
+                self._buffer_setpoint(now, t_src, pos, vel)
+
+    def _buffer_setpoint(self, now, t_src, pos, vel):
+        buf = self.sp_buf
+        if buf and not (0.0 < t_src - buf[-1][0] < 1.0):
+            buf.clear()               # source clock jumped, went backwards, or the stream restarted
+            self.sp_off = None
+        off = now - t_src
+        if self.sp_off is None:
+            self.sp_off, self.sp_off_t = off, now
+        else:
+            # The fastest packets give the clock offset. Let the estimate rise slowly (2 ms/s) so clock
+            # drift and one unusually fast packet can't leave it wrong for long.
+            self.sp_off = min(off, self.sp_off + 0.002 * (now - self.sp_off_t))
+            self.sp_off_t = now
+            self.sp_late_ms.append((off - self.sp_off) * 1000)
+        buf.append((t_src, list(pos), list(vel) if vel else None))
 
     # ------------------------------------------------------------------ status
     def status(self):
         with self.lock:
             cm = sorted(self.cycle_ms)
+            lm = sorted(self.sp_late_ms)
             joints = []
             for i, j in enumerate(self.cfg.joints):
                 r = self.readings[i] if i < len(self.readings) else None
@@ -682,7 +748,11 @@ class Driver:
                          "gap_ms_p99": round(sorted(self.gap_ms)[int(len(self.gap_ms) * 0.99)], 2) if self.gap_ms else None,
                          "gap_ms_max": round(self.gap_max_ms, 1),
                          "gap_ms_max_torque_on": round(self.gap_max_torque_ms, 1), "gaps_over_20ms": self.gaps_over_20ms,
-                         "setpoint_gap_ms_max": round(self.sp_gap_max * 1000, 1)},
+                         "setpoint_gap_ms_max": round(self.sp_gap_max * 1000, 1),
+                         # setpoint lateness vs the fastest packet; playback absorbs up to stream_delay_s
+                         **({"setpoint_late_ms_p50": round(lm[len(lm) // 2], 2),
+                             "setpoint_late_ms_p99": round(lm[int(len(lm) * 0.99)], 2),
+                             "setpoint_late_ms_max": round(lm[-1], 2)} if lm else {})},
             }
 
     def info(self):

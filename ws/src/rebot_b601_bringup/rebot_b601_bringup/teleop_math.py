@@ -70,3 +70,43 @@ def top_down_twist(zaxis, tip_z, lx, ly, rx, ry, lin, ang, slow, tcp=None):
     ux, uy = (cx / s, cy / s) if s > 1e-9 else (1.0, 0.0)
     rate = min(TILT_MAX, TILT_GAIN * (tilt - TILT_DEADBAND))
     return (vx, vy, vz), (rate * ux, rate * uy, wz)
+
+
+STICK_EXPO = 0.5      # 0 = linear; 0.5 = half-deflection gives 31% speed, for fine positioning
+STICK_TAU = 0.035     # s per stage: three-stage input smoothing, ~0.2 s to full speed
+
+
+def expo(v, e=STICK_EXPO):
+    """Stick response curve: fine control near centre, full speed at full deflection."""
+    return e * v * v * v + (1 - e) * v
+
+
+class StickFilter:
+    """Three cascaded first-order lags per channel, stepped at a fixed rate. Velocity and
+    acceleration of the command are continuous, so Servo and the arm never see a step in speed or
+    in acceleration when a stick moves, RB changes speed, or LB is let go. reset() stops it dead."""
+
+    def __init__(self, n, tau=STICK_TAU):
+        self.tau = tau
+        self.s = [[0.0] * n for _ in range(3)]
+
+    @property
+    def x(self):
+        return list(self.s[2])
+
+    def reset(self):
+        self.s = [[0.0] * len(self.s[0]) for _ in range(3)]
+
+    def step(self, u, dt, tau=None):
+        a = 1.0 - math.exp(-min(max(dt, 0.0), 0.1) / (tau or self.tau))   # exact for any tick length
+        prev = list(u)
+        for st in self.s:
+            for i, p in enumerate(prev):
+                st[i] += a * (p - st[i])
+            prev = st
+        if not any(u) and all(abs(x) < 0.005 for st in self.s for x in st):
+            self.reset()                    # settled at rest: a clean zero, so the stream stops
+        return self.x
+
+    def idle(self):
+        return not any(x for st in self.s for x in st)

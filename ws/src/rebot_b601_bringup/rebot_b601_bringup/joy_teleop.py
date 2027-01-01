@@ -46,7 +46,10 @@ A, B, X, Y, LB, RB, BACK, START = 0, 1, 2, 3, 4, 5, 6, 7
 UP, DOWN, LEFT, RIGHT = 11, 12, 13, 14
 
 
-from .teleop_math import GRIP_OPEN, TIP_BELOW_TCP, quat_to_zaxis, top_down_twist  # noqa: E402
+from .teleop_math import GRIP_OPEN, TIP_BELOW_TCP, StickFilter, expo, quat_to_zaxis, top_down_twist  # noqa: E402
+
+RATE_HZ = 100.0        # jog commands go out on this fixed clock, not at the gamepad's irregular rate
+RELEASE_TAU = 0.02     # s per filter stage after LB is let go: dead-man stops within ~0.1 s
 
 
 def dz(v, d=0.12):
@@ -67,8 +70,10 @@ class JoyTeleop(Node):
         self.twist_pub = self.create_publisher(TwistStamped, "/servo_node/delta_twist_cmds", 10)
         self.grip_pub = self.create_publisher(JointTrajectory, "/gripper_controller/joint_trajectory", 10)
         self.status_pub = self.create_publisher(String, "/rebot/teleop_status", 10)
-        # one /joy message at a time: parallel callbacks both saw a fresh button edge (double presses)
-        self.create_subscription(Joy, "/joy", self.on_joy, 10, callback_group=MutuallyExclusiveCallbackGroup())
+        # one /joy message at a time: parallel callbacks both saw a fresh button edge (double presses).
+        # The jog tick shares the group, so it never sees half-updated input.
+        self.joy_cb = MutuallyExclusiveCallbackGroup()
+        self.create_subscription(Joy, "/joy", self.on_joy, 10, callback_group=self.joy_cb)
         self.create_subscription(JointState, "/joint_states", self.on_js, 10, callback_group=self.cb)
         self.srv_type = self.create_client(ServoCommandType, "/servo_node/switch_command_type", callback_group=self.cb)
         self.srv_pause = self.create_client(SetBool, "/servo_node/pause_servo", callback_group=self.cb)
@@ -91,6 +96,11 @@ class JoyTeleop(Node):
         self.grip = None
         self.grip_meas = None
         self.last_joy = 0.0
+        self.ax = [0.0] * 6
+        self.btn = [0] * 15
+        self.filt = StickFilter(6)
+        self.last_tick = time.monotonic()
+        self.create_timer(1.0 / RATE_HZ, self.tick, callback_group=self.joy_cb)
         self.create_timer(0.05, self.watchdog, callback_group=self.cb)
         self.get_logger().info("gamepad teleop ready: hold LB to move")
 
@@ -164,6 +174,11 @@ class JoyTeleop(Node):
         threading.Thread(target=run, daemon=True).start()
 
     def stop_twist(self):
+        """Stop jogging now (B, mode change, planned move, lost input): no ramp."""
+        self.filt.reset()
+        self._send_stop()
+
+    def _send_stop(self):
         if self.moving:
             m = TwistStamped()
             m.header.stamp = self.get_clock().now().to_msg()
@@ -234,65 +249,64 @@ class JoyTeleop(Node):
         elif abs(rate) <= 0.002:
             self.grip = None
 
-        if b[LB] and self.busy:
-            self.prev = b                # a planned move is running: don't fight it with jog commands
-            return
-        if b[LB]:
-            if not self.ensure_servo():
-                self.prev = b
-                return
-            m = TwistStamped()
-            m.header.stamp = self.get_clock().now().to_msg()
-            m.header.frame_id = self.tool if self.frame_tool else self.base
-            lx, ly, rx, ry = dz(ax[0]), dz(ax[1]), dz(ax[2]), dz(ax[3])
-            if self.top_down:
-                try:
-                    tr = self.tf.lookup_transform(self.base, self.tool, Time())
-                except Exception as e:
-                    self.say(f"top-down mode needs the tool pose and cannot get it: {e}")
-                    self.stop_twist()
-                    self.prev = b
-                    return
-                r, t = tr.transform.rotation, tr.transform.translation
-                za = quat_to_zaxis((r.x, r.y, r.z, r.w))
-                (vx, vy, vz), (wx, wy, wz) = top_down_twist(za, t.z - self.table_z - TIP_BELOW_TCP * max(0.0, -za[2]),
-                                                            lx, ly, rx, ry, self.lin, self.ang, b[RB],
-                                                            tcp=(t.x, t.y, t.z - self.table_z))
-                if not any((vx, vy, vz, wx, wy, wz)):
-                    # nothing to do: send nothing. Streaming zero twists makes Servo rebuild its target
-                    # from the measured (gravity-sagged) pose every cycle and the arm creeps; without
-                    # commands the arm controller holds its last commanded pose.
-                    self.stop_twist()
-                    self.prev = b
-                    return
-                m.header.frame_id = self.base
-                m.twist.linear.x, m.twist.linear.y, m.twist.linear.z = vx, vy, vz
-                m.twist.angular.x, m.twist.angular.y, m.twist.angular.z = wx, wy, wz
-                self.twist_pub.publish(m)
-                self.moving = True
-                self.prev = b
-                return
-            if b[RB]:
-                m.twist.angular.x = -lx * self.ang
-                m.twist.angular.y = ly * self.ang
-                m.twist.angular.z = -rx * self.ang
-            else:
-                m.twist.linear.x = ly * self.lin
-                m.twist.linear.y = -lx * self.lin
-                m.twist.linear.z = ry * self.lin
-                m.twist.angular.z = -rx * self.ang
-            m.twist.angular.x += (b[RIGHT] - b[LEFT]) * self.ang * 0.6
-            m.twist.angular.y += (b[UP] - b[DOWN]) * self.ang * 0.6
-            tw = m.twist
-            if not any((tw.linear.x, tw.linear.y, tw.linear.z, tw.angular.x, tw.angular.y, tw.angular.z)):
-                self.stop_twist()            # sticks centred: hold the commanded pose (see top-down)
-                self.prev = b
-                return
-            self.twist_pub.publish(m)
-            self.moving = True
-        else:
-            self.stop_twist()
+        self.ax, self.btn = ax, b
         self.prev = b
+
+    def _wanted(self):
+        """Filter input from the latest gamepad state: what the operator asks for right now."""
+        b, ax = self.btn, self.ax
+        if not b[LB] or self.busy or time.monotonic() - self.last_joy > 0.25:
+            return [0.0] * 6, False
+        if not self.ensure_servo():
+            return [0.0] * 6, False
+        lx, ly, rx, ry = (expo(dz(a)) for a in ax[:4])
+        if self.top_down:
+            k = 0.3 if b[RB] else 1.0         # filtered too, so pressing RB eases the speed down
+            return [lx * k, ly * k, rx * k, ry * k, 0.0, 0.0], True
+        if b[RB]:
+            return [0.0, 0.0, 0.0, -lx, ly, -rx], True
+        return [ly, -lx, ry, (b[RIGHT] - b[LEFT]) * 0.6, (b[UP] - b[DOWN]) * 0.6, -rx], True
+
+    def tick(self):
+        """Fixed-rate jog: smooth the operator's input, then turn it into a twist for Servo. The
+        table, envelope and tilt rules are applied after the smoothing, on the latest tool pose, so
+        the smoothing can never carry the gripper past them."""
+        now = time.monotonic()
+        dt, self.last_tick = now - self.last_tick, now
+        u, held = self._wanted()
+        x = self.filt.step(u, dt, None if held else RELEASE_TAU)
+        if self.filt.idle():
+            self._send_stop()
+            return
+        m = TwistStamped()
+        m.header.stamp = self.get_clock().now().to_msg()
+        if self.top_down:
+            try:
+                tr = self.tf.lookup_transform(self.base, self.tool, Time())
+            except Exception as e:
+                self.say(f"top-down mode needs the tool pose and cannot get it: {e}")
+                self.stop_twist()
+                return
+            r, t = tr.transform.rotation, tr.transform.translation
+            za = quat_to_zaxis((r.x, r.y, r.z, r.w))
+            (vx, vy, vz), (wx, wy, wz) = top_down_twist(za, t.z - self.table_z - TIP_BELOW_TCP * max(0.0, -za[2]),
+                                                        x[0], x[1], x[2], x[3], self.lin, self.ang, False,
+                                                        tcp=(t.x, t.y, t.z - self.table_z))
+            m.header.frame_id = self.base
+        else:
+            vx, vy, vz = x[0] * self.lin, x[1] * self.lin, x[2] * self.lin
+            wx, wy, wz = x[3] * self.ang, x[4] * self.ang, x[5] * self.ang
+            m.header.frame_id = self.tool if self.frame_tool else self.base
+        if not any((vx, vy, vz, wx, wy, wz)):
+            # nothing to do (blocked at a boundary): send nothing. Streaming zero twists makes Servo
+            # rebuild its target from the measured (gravity-sagged) pose every cycle and the arm
+            # creeps; without commands the arm controller holds its last commanded pose.
+            self._send_stop()
+            return
+        m.twist.linear.x, m.twist.linear.y, m.twist.linear.z = vx, vy, vz
+        m.twist.angular.x, m.twist.angular.y, m.twist.angular.z = wx, wy, wz
+        self.twist_pub.publish(m)
+        self.moving = True
 
 
 def main():

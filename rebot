@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One command for the whole system.
-#   ./rebot up [real|sim|mock]   driver (real arm or simulated) + ROS stack + gamepad bridge
+#   ./rebot up [real|sim|mock] [--rviz]   driver (real arm or simulated) + ROS stack + gamepad bridge
+#                                RViz renders in software and costs ~2 CPU cores: off unless --rviz
 #   ./rebot down                 park the arm, then stop everything
 #   ./rebot status
 #   ./rebot touch-table          measure the table height by touching it (writes site.env)
@@ -56,16 +57,17 @@ PY
 case "${1:-}" in
   up)
     HW="${2:-sim}"
+    [ "${3:-}" = --rviz ] && export REBOT_RVIZ=true
     case "$HW" in
       real|sim) start_driver "$HW"; "$ROOT/stack" up driver >/dev/null ;;
       mock) "$ROOT/stack" up mock >/dev/null ;;
-      *) echo "usage: $0 up [real|sim|mock]"; exit 2 ;;
+      *) echo "usage: $0 up [real|sim|mock] [--rviz]"; exit 2 ;;
     esac
     start_bridge
     echo "waiting for ROS stack..."; wait_stack
     cat <<EOF
 ready ($HW)
-  RViz:     http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote
+$([ "${REBOT_RVIZ:-}" = true ] && echo "  RViz:     http://127.0.0.1:6080/vnc.html?autoconnect=1&resize=remote" || echo "  3D view:  Foxglove ws://127.0.0.1:8765 (or ./rebot up $HW --rviz)")
   MCP:      http://127.0.0.1:8081/mcp     (claude mcp add --transport http rebot http://127.0.0.1:8081/mcp)
   gamepad:  hold Start 1 s to enable, LB+A for ready pose, hold LB to move, hold Back 1 s to park
 EOF

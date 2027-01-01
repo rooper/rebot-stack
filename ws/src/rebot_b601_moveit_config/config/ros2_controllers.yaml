@@ -8,6 +8,13 @@ controller_manager:
     gripper_controller:
       type: joint_trajectory_controller/JointTrajectoryController
 
+# /joint_states (and /tf from it) at the full 250 Hz cost ~60% of a core in every Python node that
+# subscribes (manager, teleop, MCP) and starved the control path on the Mac. 100 Hz is plenty for
+# Servo, MoveIt and the tools; the trajectory controllers still run at 250 Hz on the live state.
+joint_state_broadcaster:
+  ros__parameters:
+    update_rate: 100
+
 arm_controller:
   ros__parameters:
     joints: [joint1, joint2, joint3, joint4, joint5, joint6]

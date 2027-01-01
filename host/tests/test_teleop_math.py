@@ -80,3 +80,17 @@ def test_envelope_height():
     assert env((0.25, 0.0, 0.14), ry=1.0)[0][2] == 0.0            # top of reach mid-range
     assert env((0.38, 0.0, 0.10), ry=1.0)[0][2] == 0.0            # lower ceiling near the edges
     assert env((0.25, 0.0, 0.14), ry=-1.0)[0][2] < -0.09          # down always works
+
+
+def test_stick_filter_is_smooth_and_stops_clean():
+    StickFilter, expo = tm.StickFilter, tm.expo
+    f = StickFilter(1)
+    xs = [f.step([1.0], 0.01)[0] for _ in range(40)]       # full stick for 0.4 s
+    assert xs[0] < 0.02 and xs[-1] > 0.95                  # no step at the start, full speed after
+    acc = [(c - 2 * b + a) / 1e-4 for a, b, c in zip(xs, xs[1:], xs[2:])]
+    assert max(abs(y - x) for x, y in zip(acc, acc[1:])) < 50   # speed and its rate change smoothly
+    assert all(b >= a - 1e-9 for a, b in zip(xs, xs[1:]))       # no overshoot / ringing
+    for _ in range(60):
+        f.step([0.0], 0.01)
+    assert f.idle() and f.x == [0.0]                        # settles to an exact stop
+    assert expo(1.0) == 1.0 and expo(-1.0) == -1.0 and abs(expo(0.5) - 0.3125) < 1e-9
